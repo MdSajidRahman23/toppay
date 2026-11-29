@@ -424,24 +424,37 @@ function detectImageMime(buf) {
   return "";
 }
 
+// Chrome on Windows/Linux has NO native BarcodeDetector, so we ship a local ZXing (wasm) ponyfill in lib/.
+let zxingReady = null;
+async function getBarcodeDetectorClass() {
+  const wanted = ["qr_code", "pdf417", "aztec", "data_matrix", "code_128"];
+  // Use the browser's own detector only when it really supports both QR and PDF417 (macOS/Android).
+  try {
+    if (typeof BarcodeDetector !== "undefined" && typeof BarcodeDetector.getSupportedFormats === "function") {
+      const sup = await BarcodeDetector.getSupportedFormats();
+      if (sup.includes("qr_code") && sup.includes("pdf417")) return { Cls: BarcodeDetector, formats: wanted.filter((f) => sup.includes(f)) };
+    }
+  } catch { /* fall through to ZXing */ }
+  const api = self.BarcodeDetectionAPI;
+  if (!api || !api.BarcodeDetector) return null;
+  if (!zxingReady) {
+    zxingReady = Promise.resolve(api.prepareZXingModule({
+      overrides: { locateFile: (path, prefix) => (/\.wasm$/.test(path) ? chrome.runtime.getURL("lib/" + path) : prefix + path) },
+      fireImmediately: true
+    })).catch((e) => { zxingReady = null; throw e; });
+  }
+  try { await zxingReady; } catch { return null; }
+  return { Cls: api.BarcodeDetector, formats: wanted };
+}
+
 async function scanQrAndBarcodes(img) {
   const found = [];
   const seen = new Set();
-  if (typeof BarcodeDetector === "undefined") return found;
-
+  const pick = await getBarcodeDetectorClass();
+  if (!pick) return found;
   let detector = null;
-  try {
-    const wanted = ["qr_code", "pdf417", "aztec", "data_matrix", "code_128"];
-    let formats = wanted;
-    if (typeof BarcodeDetector.getSupportedFormats === "function") {
-      const sup = await BarcodeDetector.getSupportedFormats();
-      const filtered = wanted.filter((f) => sup.includes(f));
-      if (filtered.length) formats = filtered;
-    }
-    detector = new BarcodeDetector({ formats });
-  } catch {
-    try { detector = new BarcodeDetector(); } catch { return found; }
-  }
+  try { detector = new pick.Cls({ formats: pick.formats }); }
+  catch { try { detector = new pick.Cls(); } catch { return found; } }
 
   const pushHits = (codes) => {
     for (const c of codes || []) {
