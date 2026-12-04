@@ -1,5 +1,5 @@
 // TopPay Smart Decision Assistant - runs on web.toppaybd.com audit pages.
-// Reads the page, auto-reads Salary Slip / bKash Statement PDFs, checks phones + NID (OCR + PDF parsing run on THIS computer),
+// Reads the page, auto-reads Salary Slip / bKash Statement PDFs, checks phones + NID + Box IMEI (OCR + PDF parsing run on THIS computer),
 // and evaluates the SOP rules locally in <0.5ms. Only derived numbers, flags and template ids ever go to the server.
 (function () {
   "use strict";
@@ -110,11 +110,11 @@
         order_id: id, order_no: "", buyer_name: "", imei: "", box_imei: "", box_imeis_found: [], viewer_imei_note: "", imei_photo_missing: false, imei_box_mismatch: false, total_amount: 0, down_payment_pct: "", term: "", store_risk: "",
         osr_phone: "", customer_phone: "", nid_no: "", family_phone: "", guarantor_name: "", guarantor_phone: "", colleague_name: "", colleague_phone: "",
         relation: "", profession: "", profession_key: "", relation_key: "",
-        cust_nid_urls: [], guar_nid_urls: [], cust_nid_count: 0, guar_nid_count: 0,
+        cust_nid_urls: [], guar_nid_urls: [], onsite_photo_urls: [], cust_nid_count: 0, guar_nid_count: 0,
         cust_photo_nid: "", guar_photo_nid: "", nid_mismatch: false, nid_status: "", cust_dob: "", guar_dob: "", customer_age: null, guarantor_age: null,
         cust_qr_data: null, guar_qr_data: null, cust_qr_front_mismatch: false, guar_qr_front_mismatch: false,
         cust_auth: null, guar_auth: null,
-        cust_father: "", cust_mother: "", guar_father: "", guar_mother: "", guar_husband: "",
+        cust_father: "", cust_mother: "", cust_husband: "", guar_father: "", guar_mother: "", guar_husband: "",
         ocr_done: {}, ocr_running: false,
         has_work_id: null, has_salary_slip: null, has_onsite_photo: null, has_signature: null, face_verify_empty: false,
         pdf_candidates: [], stmt_url: "", stmt_running: false, stmt_pending_recheck: false, stmt_probing: false, stmt_password_failed: false, stmt_error: "", stmt_analysis: null, stmt_unlocked_with: "",
@@ -305,6 +305,26 @@
     if (g.length) { st.guar_nid_count = g.length; st.guar_nid_urls = g.map((im) => im.currentSrc || im.src); }
   }
 
+  function detectOnsitePhotos(st) {
+    const els = Array.from(document.querySelectorAll("div, span, p, label, strong, dt, th, td"));
+    const lbl = els.find((el) => el.children.length <= 2 && /^On-site Photos\s*:?$/i.test((el.innerText || "").trim()));
+    if (!lbl) return;
+    const okImg = (im) => (im.currentSrc || im.src) && !im.src.startsWith("data:image/svg");
+    let cur = lbl.parentElement;
+    for (let i = 0; i < 5 && cur; i++) {
+      if (/Work ID|Contract Photo|Electronic Contract|Salary Slip|Photo of Signature/i.test(cur.innerText || "")) break;
+      const imgs = Array.from(cur.querySelectorAll("img")).filter(okImg);
+      if (imgs.length) {
+        st.onsite_photo_urls = imgs.map((im) => {
+          const raw = im.currentSrc || im.src || "";
+          return raw.replace(/(\?x-oss-process=.*|\?imageView2.*|\?w=\d+.*)$/i, "");
+        });
+        return;
+      }
+      cur = cur.parentElement;
+    }
+  }
+
   function detectSalarySlipDom(st) {
     const els = Array.from(document.querySelectorAll("div, span, p, label, strong, dt, th"));
     const slipLabel = els.find((el) => el.children.length <= 2 && /^Salary Slip/i.test((el.innerText || "").trim()) && (el.innerText || "").trim().length < 60);
@@ -385,6 +405,7 @@
       if (sig !== null) st.has_signature = sig;
       const facePresent = detectAttachmentPresence("Face Verification Photo");
       if (facePresent !== null) st.face_verify_empty = !facePresent;
+      if (st.has_onsite_photo) detectOnsitePhotos(st);
       if (st.has_salary_slip) detectSalarySlipDom(st);
     }
     const resolvedProf = st.profession_key || (st.answers && st.answers.profession) || Core.mapProfession(st.profession);
@@ -482,6 +503,13 @@
         customerName: st.buyer_name || "",
         guarantorName: st.guarantor_name || "",
         guarantorRelation: rel,
+        customerFather: st.cust_father || "",
+        customerMother: st.cust_mother || "",
+        customerHusband: st.cust_husband || "",
+        guarantorFather: st.guar_father || "",
+        guarantorMother: st.guar_mother || "",
+        guarantorHusband: st.guar_husband || "",
+        spouseProof: (st.answers && st.answers.spouse_proof) || "",
         appDate,
         cfg,
         lang: ui.lang,
@@ -489,6 +517,45 @@
       if (buffer) f.contentWindow.postMessage(msg, "*", [buffer]);
       else f.contentWindow.postMessage(msg, "*");
     });
+  }
+
+  function refreshStatementRelation(st) {
+    const a = st.stmt_analysis;
+    if (!a || !window.TPStmt) return;
+    const rel = st.relation_key || (st.answers && st.answers.guarantor_relation) || Core.mapRelation(st.relation) || "";
+    const isFull = Boolean(a.isFullCheck);
+    const holder = a.holder || null;
+    const custPreliminary = isFull && st.buyer_name && holder ? window.TPStmt.strictNameMatch(st.buyer_name, holder) : null;
+    const stmtNameMismatch = Boolean(isFull && holder && st.buyer_name && !(custPreliminary && custPreliminary.ok));
+    const relationCheck = rel
+      ? window.TPStmt.verifyGuarantorRelation({
+          relation: rel,
+          statementNameMismatch: stmtNameMismatch,
+          customerName: st.buyer_name || "",
+          customerFather: st.cust_father || "",
+          customerMother: st.cust_mother || "",
+          customerHusband: st.cust_husband || "",
+          guarantorName: st.guarantor_name || "",
+          guarantorFather: st.guar_father || "",
+          guarantorMother: st.guar_mother || "",
+          guarantorHusband: st.guar_husband || "",
+          spouseProof: (st.answers && st.answers.spouse_proof) || "",
+        })
+      : null;
+    const holderCheck = window.TPStmt.evaluateHolder(
+      holder,
+      st.buyer_name || "",
+      st.guarantor_name || "",
+      rel,
+      a.provider,
+      relationCheck,
+      ui.lang
+    );
+    a.relationCheck = relationCheck;
+    a.holderCheck = holderCheck;
+    st.stmt_name_mismatch = holderCheck.status === "ok_guarantor_fb";
+    st.stmt_guarantor_relation = holderCheck.status === "ok_guarantor_fb" ? rel : "";
+    st.stmt_return_tid = holderCheck.returnTid || "";
   }
 
   function applyStatementAnalysis(st, a, unlockedWith) {
@@ -499,13 +566,9 @@
     st.stmt_best_month = Math.round(a.sop.best);
     st.stmt_total_3m = Math.round(a.sop.total3);
     st.stmt_months_covered = a.sop.covered;
-    st.stmt_name_mismatch = a.holderCheck.status === "ok_guarantor_fb";
-    st.stmt_guarantor_relation = a.holderCheck.status === "ok_guarantor_fb"
-      ? (st.relation_key || (st.answers && st.answers.guarantor_relation) || Core.mapRelation(st.relation) || "")
-      : "";
     st.stmt_forbidden_hits = Array.isArray(a.forbiddenHits) ? a.forbiddenHits : [];
     st.stmt_forbidden_hit = st.stmt_forbidden_hits.length > 0;
-    st.stmt_return_tid = a.holderCheck.returnTid || "";
+    refreshStatementRelation(st);
     if (st.answers && Object.prototype.hasOwnProperty.call(st.answers, "name_mismatch")) {
       delete st.answers.name_mismatch;
     }
@@ -545,7 +608,6 @@
 
       window.postMessage({ source: "TOPPAY_PROBE_SALARY_SLIP" }, "*");
 
-      // Poll up to 4200ms and stop immediately once a Salary Slip probe candidate URL arrives
       const deadline = Date.now() + 4200;
       while (Date.now() < deadline) {
         await sleep(160);
@@ -623,7 +685,6 @@
       if (res && res.analysis && (!prevGoodAnalysis || forceApply || (res.analysis.sop && res.analysis.sop.covered > 0))) {
         applyStatementAnalysis(st, res.analysis, res.unlockedWith);
       } else if (prevGoodAnalysis && !forceApply) {
-        // Keep previously verified 3/3 mos statement analysis intact during general page re-scan
         st.stmt_url = prevGoodAnalysis.url;
         applyStatementAnalysis(st, prevGoodAnalysis.analysis, prevGoodAnalysis.unlockedWith);
       } else if (res && res.analysis) {
@@ -671,6 +732,37 @@
     }
   }
 
+  async function runBoxImeiBackgroundScan(st, force) {
+    if (!st.onsite_photo_urls || !st.onsite_photo_urls.length) return;
+    if (!force && st.box_imei) return;
+    const sysDigits = Core.digitsOf(st.imei);
+
+    for (const url of st.onsite_photo_urls) {
+      const cacheKey = "box:" + url;
+      if (!force && st.ocr_done[cacheKey]) continue;
+      st.ocr_done[cacheKey] = "scanning";
+      await sleep(180);
+      const r = await ocr(url, st.imei, !!force, "viewer");
+      st.ocr_done[cacheKey] = r && r.error ? "failed" : "done";
+      if (r && r.texts) {
+        const imeis = Core.parseImeiTexts(r.texts);
+        if (imeis.length) {
+          st.box_imeis_found = imeis;
+          const matchedImei = sysDigits ? imeis.find((x) => x === sysDigits) : null;
+          if (matchedImei) {
+            st.box_imei = matchedImei;
+            st.imei_box_mismatch = false;
+            st.viewer_imei_note = `✅ ব্যাকগ্রাউন্ড বক্স ছবি থেকে System IMEI মিলেছে: ${matchedImei}${imeis.length > 1 ? ` (সব: ${imeis.join(", ")})` : ""}`;
+            break;
+          } else if (!st.box_imei) {
+            st.box_imei = imeis[0];
+            st.viewer_imei_note = `⚠️ বক্স ছবি থেকে পাওয়া IMEI (${imeis.join(", ")}) সিস্টেমের সাথে মেলেনি — চোখে দেখে নিশ্চিত হলে '+ adr.10' চাপুন।`;
+          }
+        }
+      }
+    }
+  }
+
   async function runOcr(st, force) {
     if (st.ocr_running) return;
     const jobsList = [];
@@ -680,8 +772,12 @@
     st.guar_nid_urls.slice(1).forEach((u) => jobsList.push({ role: "guar", side: "back", url: u }));
 
     const todo = jobsList.filter((j) => force || !st.ocr_done[j.url]);
-    if (!todo.length) return;
-    st.ocr_running = true; ui.ocrNote = "⚡ NID ছবি দ্রুত পড়া হচ্ছে…"; render();
+    const needBoxScan = Boolean(st.onsite_photo_urls && st.onsite_photo_urls.length && (force || !st.box_imei));
+    if (!todo.length && !needBoxScan) return;
+
+    st.ocr_running = true;
+    ui.ocrNote = "⚡ NID ও বক্সের ছবি ব্যাকগ্রাউন্ডে পড়া হচ্ছে…";
+    render();
     const texts = { cust: [], guar: [] };
     const frontTexts = { cust: [], guar: [] };
     const backTexts = { cust: [], guar: [] };
@@ -763,6 +859,7 @@
           otherPartyNid: st.cust_photo_nid || st.nid_no
         });
       }
+      refreshStatementRelation(st);
     };
 
     try {
@@ -811,6 +908,12 @@
         if (bgParsed.dob) backGuarDob = bgParsed.dob.iso;
         applyParsed();
       }
+
+      if (needBoxScan) {
+        ui.ocrNote = tr("📱 বক্সের ছবি থেকে IMEI খোঁজা হচ্ছে…", "📱 Scanning Box Photo for IMEI…");
+        render();
+        await runBoxImeiBackgroundScan(st, !!force);
+      }
     } finally {
       st.ocr_running = false;
       ui.ocrNote = "";
@@ -824,7 +927,6 @@
     const myGen = ++scanGen;
     ui.scanning = true;
     const st = state();
-    // 1. Instant initial extract + <0.5ms local decision before touching any tabs
     extract();
     await decide();
 
@@ -847,7 +949,7 @@
         if (!force && t !== active) {
           if (tName === "Product Installments" && st.total_amount > 0 && st.down_payment_pct) continue;
           if (tName === "Basic & Identity" && st.nid_no && st.customer_phone && st.guarantor_phone && st.cust_nid_urls.length && st.guar_nid_urls.length) continue;
-          if (tName === "Attachment Information" && st.has_onsite_photo !== null && st.has_signature !== null && (st.has_salary_slip === false || st.pdf_candidates.length > 0)) continue;
+          if (tName === "Attachment Information" && st.has_onsite_photo !== null && st.onsite_photo_urls.length > 0 && st.has_signature !== null && (st.has_salary_slip === false || st.pdf_candidates.length > 0)) continue;
         }
         if (t !== active) {
           t.click();
@@ -869,7 +971,6 @@
       if (myGen === scanGen) ui.scanning = false;
     }
 
-    // 2. Run PDF statement check & parallel smart-cropped NID OCR concurrently
     const tasks = [decide()];
     const hasGoodStmt = Boolean(st.stmt_analysis && st.stmt_analysis.sop && st.stmt_analysis.sop.covered >= 3 && !st.stmt_error);
     if (st.pdf_candidates.length && (!st.stmt_analysis || (force && !hasGoodStmt))) {
@@ -909,10 +1010,11 @@
       }
       if (!ui.cfg.loggedIn) { st.result = null; render(); return; }
 
-      // Background cache sync — NEVER blocks instant local evaluation!
       if (!ui.policy || !ui.templates) {
         ensureRulesBundle(false).then(() => { if (ui.cfg.loggedIn) decide(); });
       }
+
+      refreshStatementRelation(st);
 
       const resolvedProf = st.profession_key || (st.answers && st.answers.profession) || Core.mapProfession(st.profession);
       st.phone_findings = Core.phoneChecks([
@@ -1136,7 +1238,6 @@
   }
 
   function loginView() {
-    // keep what the user already typed: the panel re-renders while a scan finishes and used to wipe these boxes
     const draft = loginView.draft || (loginView.draft = { u: "", p: "" });
     const u = h("input", { class: "tp-in", placeholder: "Shared ID", autocomplete: "username", value: draft.u });
     const p = h("input", { class: "tp-in", type: "password", placeholder: "Password", autocomplete: "current-password", value: draft.p });
@@ -1266,6 +1367,7 @@
       customerName: st.buyer_name,
       customerFather: st.cust_father,
       customerMother: st.cust_mother,
+      customerHusband: st.cust_husband,
       guarantorName: st.guarantor_name,
       guarantorFather: st.guar_father,
       guarantorMother: st.guar_mother,
@@ -1285,6 +1387,7 @@
         h("span", null, tr("মোবাইল বক্সের IMEI (লিখুন বা বক্সের ছবি বড় করে খুলুন)", "Phone Box IMEI (type or open box photo in preview)")),
         h("input", {
           class: "tp-in",
+          "data-tp-field": "box_imei",
           placeholder: "15-digit Box IMEI…",
           value: st.box_imei || "",
           oninput: (e) => {
@@ -1357,21 +1460,21 @@
         ) : []),
         h("div", { class: "tp-muted", style: "margin-top:6px" }, tr("বয়স NID-র জন্মতারিখ ও পেছনের QR থেকে। OCR ভুল পড়তে পারে — তাই গুরুত্বপূর্ণ হলে ছবি দেখে নিন, অথবা নিচে নিজে বয়স লিখুন।", "Age is computed from NID DOB & Back QR. Verify visually or enter manually below.")),
         h("div", { style: "display:flex;gap:6px;margin-top:6px" },
-          h("button", { class: "tp-btn-primary", style: "flex:1;margin-top:0", disabled: st.ocr_running, onclick: () => runOcr(st, true) }, st.ocr_running ? tr("পড়া হচ্ছে…", "Reading…") : tr("↻ NID + Back QR আবার পড়ুন", "↻ Re-read NID + Back QR")))),
+          h("button", { class: "tp-btn-primary", style: "flex:1;margin-top:0", disabled: st.ocr_running, onclick: () => runOcr(st, true) }, st.ocr_running ? tr("পড়া হচ্ছে…", "Reading…") : tr("↻ NID + Back QR + Box আবার পড়ুন", "↻ Re-read NID + Back QR + Box")))),
       h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;margin-bottom:4px" }, tr("👨‍👩‍👧 সম্পর্ক যাচাই (Father/Mother/Son/Daughter/Brother/Sister/Wife)", "👨‍👩‍👧 Relationship Check (Father/Mother/Son/Daughter/Brother/Sister/Wife)")),
         h("label", { class: "tp-q" }, h("span", null, tr("Guarantor সম্পর্ক", "Guarantor Relation")), h("select", { class: "tp-in", onchange: (e) => { st.relation_key = e.target.value; decideSoon(); } }, h("option", { value: "" }, tr("(স্বয়ংক্রিয়)", "(Auto)")), SEL.guarantor_relation.map(([v, t]) => h("option", { value: v, selected: (st.relation_key || rel) === v }, t)))),
-        (rel === "father" || rel === "mother" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Customer NID-তে Father/Mother নাম", "Father/Mother Name on Customer NID")), h("input", { class: "tp-in", placeholder: "e.g. Sufia Begum", value: rel === "mother" ? st.cust_mother : st.cust_father, oninput: (e) => { if (rel === "mother") st.cust_mother = e.target.value; else st.cust_father = e.target.value; render(); } })) : null,
-        (rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Customer NID-তে Mother নাম", "Mother Name on Customer NID")), h("input", { class: "tp-in", placeholder: tr("Customer-এর মায়ের নাম", "Customer's mother name"), value: st.cust_mother, oninput: (e) => { st.cust_mother = e.target.value; render(); } })) : null,
-        (rel === "son" || rel === "daughter" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Guarantor NID-তে Father নাম", "Father Name on Guarantor NID")), h("input", { class: "tp-in", placeholder: tr("Guarantor-এর বাবার নাম", "Guarantor's father name"), value: st.guar_father, oninput: (e) => { st.guar_father = e.target.value; render(); } })) : null,
-        (rel === "son" || rel === "daughter" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Guarantor NID-তে Mother নাম", "Mother Name on Guarantor NID")), h("input", { class: "tp-in", placeholder: tr("Guarantor-এর মায়ের নাম", "Guarantor's mother name"), value: st.guar_mother, oninput: (e) => { st.guar_mother = e.target.value; render(); } })) : null,
+        (rel === "father" || rel === "mother" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Customer NID-তে Father/Mother নাম", "Father/Mother Name on Customer NID")), h("input", { class: "tp-in", "data-tp-field": rel === "mother" ? "cust_mother_primary" : "cust_father_primary", placeholder: "e.g. Sufia Begum", value: rel === "mother" ? st.cust_mother : st.cust_father, oninput: (e) => { if (rel === "mother") st.cust_mother = e.target.value; else st.cust_father = e.target.value; decideSoon(); } })) : null,
+        (rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Customer NID-তে Mother নাম", "Mother Name on Customer NID")), h("input", { class: "tp-in", "data-tp-field": "cust_mother", placeholder: tr("Customer-এর মায়ের নাম", "Customer's mother name"), value: st.cust_mother, oninput: (e) => { st.cust_mother = e.target.value; decideSoon(); } })) : null,
+        (rel === "son" || rel === "daughter" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Guarantor NID-তে Father নাম", "Father Name on Guarantor NID")), h("input", { class: "tp-in", "data-tp-field": "guar_father", placeholder: tr("Guarantor-এর বাবার নাম", "Guarantor's father name"), value: st.guar_father, oninput: (e) => { st.guar_father = e.target.value; decideSoon(); } })) : null,
+        (rel === "son" || rel === "daughter" || rel === "brother" || rel === "sister") ? h("label", { class: "tp-q" }, h("span", null, tr("Guarantor NID-তে Mother নাম", "Mother Name on Guarantor NID")), h("input", { class: "tp-in", "data-tp-field": "guar_mother", placeholder: tr("Guarantor-এর মায়ের নাম", "Guarantor's mother name"), value: st.guar_mother, oninput: (e) => { st.guar_mother = e.target.value; decideSoon(); } })) : null,
         (rel === "spouse") ? [
-          h("label", { class: "tp-q" }, h("span", null, tr("Wife-এর NID-তে স্বামীর নাম (থাকলে লিখুন)", "Husband's Name on Wife's NID (if present)")), h("input", { class: "tp-in", placeholder: tr("স্বামীর নাম না থাকলে ফাঁকা রাখুন", "Leave blank if absent"), value: st.guar_husband, oninput: (e) => { st.guar_husband = e.target.value; render(); } })),
+          h("label", { class: "tp-q" }, h("span", null, tr("Wife-এর NID-তে স্বামীর নাম (থাকলে লিখুন)", "Husband's Name on Wife's NID (if present)")), h("input", { class: "tp-in", "data-tp-field": "guar_husband", placeholder: tr("স্বামীর নাম না থাকলে ফাঁকা রাখুন", "Leave blank if absent"), value: st.guar_husband, oninput: (e) => { st.guar_husband = e.target.value; decideSoon(); } })),
           !st.guar_husband ? widget(st, "spouse_proof", tr("Wife প্রমাণ (Marriage Cert / সন্তানের NID বা জন্ম নিবন্ধন)", "Wife Proof (Marriage Cert / Child NID or Birth Cert)")) : null
         ] : null,
         relCheck ? h("div", { class: relCheck.ok === false ? "tp-err" : "tp-muted", style: "margin-top:6px" }, relCheck.text) : null),
       h("div", { class: "tp-card" }, h("div", { style: "font-weight:700" }, tr("হাতে বয়স লিখুন (OCR না পারলে)", "Enter Age Manually (if OCR fails)")),
-        h("label", { class: "tp-q" }, h("span", null, tr("Customer বয়স", "Customer Age")), h("input", { class: "tp-in", type: "number", step: "0.01", value: st.customer_age ?? "", onchange: (e) => { st.customer_age = e.target.value === "" ? null : Number(e.target.value); decideSoon(); } })),
-        h("label", { class: "tp-q" }, h("span", null, tr("Guarantor বয়স", "Guarantor Age")), h("input", { class: "tp-in", type: "number", step: "0.01", value: st.guarantor_age ?? "", onchange: (e) => { st.guarantor_age = e.target.value === "" ? null : Number(e.target.value); decideSoon(); } }))),
+        h("label", { class: "tp-q" }, h("span", null, tr("Customer বয়স", "Customer Age")), h("input", { class: "tp-in", "data-tp-field": "customer_age", type: "number", step: "0.01", value: st.customer_age ?? "", onchange: (e) => { st.customer_age = e.target.value === "" ? null : Number(e.target.value); decideSoon(); } })),
+        h("label", { class: "tp-q" }, h("span", null, tr("Guarantor বয়স", "Guarantor Age")), h("input", { class: "tp-in", "data-tp-field": "guarantor_age", type: "number", step: "0.01", value: st.guarantor_age ?? "", onchange: (e) => { st.guarantor_age = e.target.value === "" ? null : Number(e.target.value); decideSoon(); } }))),
     ];
   }
 
@@ -1509,6 +1612,13 @@
     applySavedPos(panel, ui.pos);
     const bodyOld = panel.querySelector(".tp-body");
     const scrollTop = bodyOld ? bodyOld.scrollTop : 0;
+
+    // Preserve active input focus & cursor position across re-renders
+    const activeEl = document.activeElement;
+    const focusField = activeEl && panel.contains(activeEl) ? activeEl.getAttribute("data-tp-field") : null;
+    const selStart = focusField && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+    const selEnd = focusField && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
+
     const st = state();
     const onDetail = isDetailPage() || !!(st.buyer_name || st.nid_no || st.order_no);
     const res = st.result;
@@ -1543,6 +1653,15 @@
     const overlay = langPopupOverlay();
     panel.replaceChildren(header, sub, banner, tabs, body, foot || "", overlay || "");
     body.scrollTop = scrollTop;
+    if (focusField) {
+      const restored = panel.querySelector(`[data-tp-field="${focusField}"]`);
+      if (restored) {
+        restored.focus();
+        if (selStart !== null && selEnd !== null && typeof restored.setSelectionRange === "function") {
+          try { restored.setSelectionRange(selStart, selEnd); } catch {}
+        }
+      }
+    }
     movable(panel, header, "tp_ext_pos", "pos", null);
   }
 
@@ -1668,7 +1787,6 @@
     activeDetailObs = obs;
     if (document.body) obs.observe(document.body, { childList: true, subtree: true });
 
-    // Safety fallbacks in case portal API loads slowly
     setTimeout(() => {
       if (isDetailPage() && !fullAutoScanStarted) {
         fullAutoScanStarted = true;
@@ -1681,11 +1799,8 @@
   }
 
   async function init() {
-    // 1. Ask injected.js (MAIN world) to replay any early API responses/PDFs captured before document_idle
     try { window.postMessage({ source: "TOPPAY_CONTENT_READY" }, "*"); } catch {}
-    // 2. Pre-warm OCR iframe + Tesseract worker in background immediately
     ocrFrame().then((f) => { try { f.contentWindow.postMessage({ type: "warmup" }, "*"); } catch {} }).catch(() => {});
-    // 3. Render immediately and load auth config without blocking on remote network!
     render();
     const cfg = await send({ type: "cfg" });
     if (cfg && (cfg.ok || cfg.base)) ui.cfg = cfg;

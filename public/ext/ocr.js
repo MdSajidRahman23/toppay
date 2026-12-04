@@ -1,4 +1,4 @@
-// Ultra-Fast Dual-Mode (Hologram-Safe + Red-Ink) Parallel OCR & Local PDF Analyzer
+// Ultra-Fast Dual-Mode (Hologram-Safe + Red-Ink) Parallel OCR & Auto-Rotate Barcode/PDF Analyzer
 (function filterTesseractNoise() {
   const wrap = (orig) => function (...args) {
     if (args && args.length && typeof args[0] === "string" && args[0].includes("Estimating resolution as")) return;
@@ -37,7 +37,7 @@ function getWorkerSlot(idx) {
 setTimeout(() => { getWorkerSlot(0).catch(() => {}); }, 5);
 
 function acquireWorker() {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const tryGrab = () => {
       for (let i = 0; i < POOL_SIZE; i++) {
         if (!workerBusy[i]) {
@@ -49,9 +49,10 @@ function acquireWorker() {
               if (waitQueue.length) waitQueue.shift()();
             }
           })).catch((err) => {
+            workers[i] = null;
             workerBusy[i] = false;
             if (waitQueue.length) waitQueue.shift()();
-            throw err;
+            reject(err);
           });
           return;
         }
@@ -116,7 +117,6 @@ async function loadImageElement(url) {
 }
 
 // Mode A: Standard Luminance Grayscale (Hologram-safe for Smart NIDs)
-// Pink/iridescent holograms stay bright so black text underneath ("25 Apr 1986", "281 996 9235") stays readable!
 function enhanceStandardGrayscale(canvas, gamma) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const w = canvas.width, h = canvas.height;
@@ -152,7 +152,6 @@ function enhanceStandardGrayscale(canvas, gamma) {
 }
 
 // Mode B: Red-Ink Enhancer (Green/Blue channel) for old laminated NIDs
-// Turns red-ink "Date of Birth: 31 Dec 1997" & "ID NO: 4214267173" jet-black!
 function enhanceRedAndBlackInk(canvas, boost) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const w = canvas.width, h = canvas.height;
@@ -177,7 +176,6 @@ function enhanceRedAndBlackInk(canvas, boost) {
   for (let i = 0; i < d.length; i += 4) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const gb = g < b ? g : b;
-    // Suppress red-channel dominance so red-ink DOB on warm laminated/temporary NIDs turns dark
     const redExcess = Math.max(0, r - gb);
     const raw = Math.max(0, gb * 0.90 + r * 0.10 - redExcess * 0.45);
     let norm = (raw - lo) / span;
@@ -190,7 +188,6 @@ function enhanceRedAndBlackInk(canvas, boost) {
   ctx.putImageData(imgData, 0, 0);
   return canvas;
 }
-
 
 // Mode C: Integral-Image Adaptive Thresholding (handles uneven shadows & glare on NID cards)
 function enhanceAdaptiveLocal(canvas) {
@@ -281,7 +278,6 @@ function analyzeImageForensics(img) {
   }
 }
 
-
 // Mode D: Red-Channel Cyan-Guilloche Eraser (erases cyan/blue security waves over Smart NID numbers)
 function enhanceCyanGuillocheSafe(canvas, gamma) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -304,7 +300,6 @@ function enhanceCyanGuillocheSafe(canvas, gamma) {
   const g = gamma || 1.25;
 
   for (let i = 0; i < d.length; i += 4) {
-    // Pure Red channel keeps cyan/blue guilloche lines white while black ink stays dark
     const r = d[i];
     let norm = (r - lo) / span;
     if (norm < 0) norm = 0;
@@ -328,18 +323,20 @@ function renderCanvas(img, targetWidth, deg, cropRect, mode, gamma) {
 
   const width = Math.max(targetWidth, Math.min(sw, 1800));
   const h = Math.round((sh * width) / sw);
-  const sideways = Math.abs(deg) === 90 || Math.abs(deg) === 270;
+  const rad = ((deg || 0) * Math.PI) / 180;
+  const sin = Math.abs(Math.sin(rad));
+  const cos = Math.abs(Math.cos(rad));
 
   const c = document.createElement("canvas");
-  c.width = sideways ? h : width;
-  c.height = sideways ? width : h;
+  c.width = Math.max(1, Math.round(width * cos + h * sin));
+  c.height = Math.max(1, Math.round(width * sin + h * cos));
   const ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, c.width, c.height);
 
   if (deg) {
     ctx.translate(c.width / 2, c.height / 2);
-    ctx.rotate((deg * Math.PI) / 180);
+    ctx.rotate(rad);
     ctx.drawImage(img, sx, sy, sw, sh, -width / 2, -h / 2, width, h);
   } else {
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
@@ -428,7 +425,6 @@ function detectImageMime(buf) {
 let zxingReady = null;
 async function getBarcodeDetectorClass() {
   const wanted = ["qr_code", "pdf417", "aztec", "data_matrix", "code_128"];
-  // Use the browser's own detector only when it really supports both QR and PDF417 (macOS/Android).
   try {
     if (typeof BarcodeDetector !== "undefined" && typeof BarcodeDetector.getSupportedFormats === "function") {
       const sup = await BarcodeDetector.getSupportedFormats();
@@ -472,230 +468,86 @@ async function scanQrAndBarcodes(img) {
     } catch { /* ignore single-pass detect error */ }
   };
 
-  // 1. Direct full-resolution image
   await tryDetect(img);
   if (found.length) return found;
 
-  // 2. Rotated full card + Smart NID top PDF417 zone + Temporary NID bottom PDF417 zone + QR zones
   const passes = [
-    // Smart NID PDF417 barcode sits in the upper band of the back card
     [1900, 0, { sx: 0.0, sy: 0.0, sw: 1.0, sh: 0.48 }, null, 1.0],
     [1900, 0, { sx: 0.0, sy: 0.0, sw: 1.0, sh: 0.48 }, "gray", 1.15],
-    // Temporary NID PDF417 barcode sits in the lower band of the back card
     [2000, 0, { sx: 0.05, sy: 0.46, sw: 0.90, sh: 0.46 }, null, 1.0],
     [2000, 0, { sx: 0.05, sy: 0.46, sw: 0.90, sh: 0.46 }, "gray", 1.15],
-    [1600, 0, null, "gray", 1.15],
-    [1600, 90, null, null, 1.0],
-    [1600, 270, null, null, 1.0],
-    [1600, 180, null, null, 1.0],
-    [1600, 90, null, "gray", 1.15],
-    [1600, 0, { sx: 0.45, sy: 0.0, sw: 0.55, sh: 1.0 }, null, 1.0],
-    [1600, 0, { sx: 0.0, sy: 0.0, sw: 0.55, sh: 1.0 }, null, 1.0],
+    [1650, 0, null, "gray", 1.15],
+    [1650, 90, null, null, 1.0],
+    [1650, 270, null, null, 1.0],
+    [1650, 180, null, null, 1.0],
+    [1650, 90, null, "gray", 1.15],
+    [1650, 270, null, "gray", 1.15],
+    [1650, 180, null, "gray", 1.15],
+    [1650, -12, null, "gray", 1.15],
+    [1650, 12, null, "gray", 1.15],
+    [1650, -25, null, "gray", 1.15],
+    [1650, 25, null, "gray", 1.15],
+    [1650, 78, null, "gray", 1.15],
+    [1650, 102, null, "gray", 1.15],
+    [1650, 258, null, "gray", 1.15],
+    [1650, 282, null, "gray", 1.15],
   ];
+
   for (const [w, deg, crop, mode, gamma] of passes) {
-    const cvs = renderCanvas(img, w, deg, crop, mode, gamma);
-    await tryDetect(cvs);
-    if (found.length) break;
+    const c = renderCanvas(img, w, deg, crop, mode, gamma);
+    await tryDetect(c);
+    if (found.length) return found;
   }
+
   return found;
 }
 
 window.addEventListener("message", async (e) => {
   const m = e.data;
   if (!m) return;
-
   if (m.type === "warmup") {
     getWorkerSlot(0).catch(() => {});
+    getWorkerSlot(1).catch(() => {});
+    getBarcodeDetectorClass().catch(() => {});
     return;
   }
 
-  if (m.type === "ocr-request") {
-    let slot = null;
-    try {
-      const img = await loadImageElement(m.url);
-      const forensics = m.mode === "viewer" ? null : analyzeImageForensics(img);
-      const qrCodes = m.mode === "viewer" ? [] : await scanQrAndBarcodes(img);
-      const texts = [];
-      qrCodes.forEach((q) => {
-        if (q && q.rawValue) texts.push(q.rawValue);
-      });
-
-      // If scanning the back of NID and QR/PDF417 already yielded NID + DOB, return immediately!
-      if (m.side === "back" && qrCodes.length > 0 && hasNidAndDob(texts)) {
-        e.source.postMessage({ type: "ocr-result", id: m.id, texts, qrCodes, forensics, complete: true }, "*");
-        return;
-      }
-
-      slot = await acquireWorker();
-      const w = slot.worker;
-      const w0 = img.naturalWidth || img.width || 800;
-      const h0 = img.naturalHeight || img.height || 500;
-      const isPortrait = h0 > w0 * 1.15;
-      const cropBox = { sx: 0.14, sy: 0.16, sw: 0.80, sh: 0.80 };
-      const hasImei = (arr) => /\b\d{15}\b/.test(arr.join("\n").replace(/[^0-9\n]/g, ""));
-
-      if (m.mode === "viewer") {
-        // Viewer preview can be an upright phone box (portrait), statement screenshot, or NID card!
-        await w.setParameters({ tessedit_pageseg_mode: "6" });
-        const rUp = await w.recognize(renderCanvas(img, 1650, 0, null, "gray", 1.25));
-        if (rUp && rUp.data && rUp.data.text) texts.push(rUp.data.text);
-
-        // High-res focused box sticker zone pass so BOTH IMEI1 and IMEI2 are captured cleanly
-        const hasSysImei = m.sys && texts.join("\n").replace(/\D/g, "").includes(m.sys);
-        if (!hasNidAndDob(texts) && !hasSysImei) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rSticker = await w.recognize(renderCanvas(img, 2000, 0, { sx: 0.15, sy: 0.44, sw: 0.70, sh: 0.32 }, "gray", 1.32));
-          if (rSticker && rSticker.data && rSticker.data.text) texts.push(rSticker.data.text);
-        }
-
-        // High-res Red-ink pass for old laminated & Temporary NIDs opened in lightbox preview
-        if (!hasImei(texts) && !hasNidAndDob(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rViewRed = await w.recognize(renderCanvas(img, 1850, 0, { sx: 0.15, sy: 0.32, sw: 0.75, sh: 0.58 }, "red", 1.65));
-          if (rViewRed && rViewRed.data && rViewRed.data.text) texts.push(rViewRed.data.text);
-        }
-        // If still no IMEI and no NID+DOB, try rotated 90deg / 270deg (sideways NID card in viewer)
-        if (!hasImei(texts) && !hasNidAndDob(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rRot90 = await w.recognize(renderCanvas(img, 1400, 90, null, "gray", 1.35));
-          if (rRot90 && rRot90.data && rRot90.data.text) texts.push(rRot90.data.text);
-        }
-        if (!hasImei(texts) && !hasNidAndDob(texts)) {
-          const rRotRed = await w.recognize(renderCanvas(img, 1400, 90, null, "red", 1.55));
-          if (rRotRed && rRotRed.data && rRotRed.data.text) texts.push(rRotRed.data.text);
-        }
-      } else if (!isPortrait) {
-        if (m.side === "back") {
-          // Back NID: Dedicated crisp grayscale pass on bottom MRZ zone (I<BGD... & YYMMDD...BGD)
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rMrz = await w.recognize(renderCanvas(img, 1650, 0, { sx: 0.02, sy: 0.48, sw: 0.96, sh: 0.50 }, "gray", 1.22));
-          if (rMrz && rMrz.data && rMrz.data.text) texts.push(rMrz.data.text);
-        }
-        if (!hasNidAndDob(texts)) {
-          // Pass 1: Hologram-safe Standard Grayscale on center-right data zone (reads Smart NIDs fast!)
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rGray = await w.recognize(renderCanvas(img, 1300, 0, cropBox, "gray", 1.32));
-          if (rGray && rGray.data && rGray.data.text) texts.push(rGray.data.text);
-        }
-        // Pass 2: High-res Red-Ink channel pass on info column (reads tiny red-ink DOB on old laminated NIDs!)
-        if (!hasNidAndDob(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rRed = await w.recognize(renderCanvas(img, 1800, 0, { sx: 0.16, sy: 0.32, sw: 0.75, sh: 0.60 }, "red", 1.65));
-          if (rRed && rRed.data && rRed.data.text) texts.push(rRed.data.text);
-        }
-        // Pass 2.5: Red-Channel Cyan-Guilloche Eraser on Smart NID data & NID No zone
-        const sysDigits = m.sys ? String(m.sys).replace(/\D/g, "") : "";
-        const joinedDigits = texts.join("\n").replace(/\D/g, "");
-        if (m.side !== "back" && (!hasNidNum(texts) || (sysDigits && !joinedDigits.includes(sysDigits)))) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rCyanStrip = await w.recognize(renderCanvas(img, 1950, 0, { sx: 0.35, sy: 0.55, sw: 0.62, sh: 0.40 }, "cyan_safe", 1.22));
-          if (rCyanStrip && rCyanStrip.data && rCyanStrip.data.text) texts.push(rCyanStrip.data.text);
-        }
-      } else {
-        // Portrait NID photo: rotate 90deg with standard grayscale, then red-ink if needed
-        await w.setParameters({ tessedit_pageseg_mode: "6" });
-        const rRot1 = await w.recognize(renderCanvas(img, 1250, 90, null, "gray", 1.35));
-        if (rRot1 && rRot1.data && rRot1.data.text) texts.push(rRot1.data.text);
-        if (!hasNidAndDob(texts)) {
-          const rRotRed = await w.recognize(renderCanvas(img, 1250, 90, null, "red", 1.55));
-          if (rRotRed && rRotRed.data && rRotRed.data.text) texts.push(rRotRed.data.text);
-        }
-      }
-
-      // Pass 3 (Fallback): Full card scan if crop didn't capture both NID & DOB
-      if (m.mode !== "viewer" && !hasNidAndDob(texts)) {
-        if (isPortrait && !hasAnyUseful(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rUpFallback = await w.recognize(renderCanvas(img, 1300, 0, null, "gray", 1.35));
-          if (rUpFallback && rUpFallback.data && rUpFallback.data.text) texts.push(rUpFallback.data.text);
-        }
-        if (isPortrait && !hasAnyUseful(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const rRot2 = await w.recognize(renderCanvas(img, 1250, 270, null, "gray", 1.4));
-          if (rRot2 && rRot2.data && rRot2.data.text) texts.push(rRot2.data.text);
-        }
-        if (!hasNidAndDob(texts)) {
-          await w.setParameters({ tessedit_pageseg_mode: "6" });
-          const modeFull = hasNidNum(texts) ? "red" : "gray";
-          const rFull = await w.recognize(renderCanvas(img, 1400, isPortrait ? 90 : 0, null, modeFull, 1.55));
-          if (rFull && rFull.data && rFull.data.text) texts.push(rFull.data.text);
-        }
-      }
-
-      // Pass 4 (Fallback for tilted/skewed cards like -11deg / +11deg):
-      if (!hasNidAndDob(texts) && !isPortrait) {
-        await w.setParameters({ tessedit_pageseg_mode: "11" });
-        const modeTilt = hasNidNum(texts) ? "red" : "gray";
-        const rTilt1 = await w.recognize(renderCanvas(img, 1350, -11, null, modeTilt, 1.55));
-        if (rTilt1 && rTilt1.data && rTilt1.data.text) texts.push(rTilt1.data.text);
-      }
-      if (!hasNidAndDob(texts) && !isPortrait) {
-        await w.setParameters({ tessedit_pageseg_mode: "11" });
-        const rTilt2 = await w.recognize(renderCanvas(img, 1350, 11, null, "red", 1.6));
-        if (rTilt2 && rTilt2.data && rTilt2.data.text) texts.push(rTilt2.data.text);
-      }
-
-      // Pass 3.5 (Adaptive Local Thresholding fallback for uneven shadows/glare)
-      if (!hasNidAndDob(texts) && !isPortrait && m.mode !== "viewer") {
-        await w.setParameters({ tessedit_pageseg_mode: "6" });
-        const rAdapt = await w.recognize(renderCanvas(img, 1500, 0, cropBox, "adaptive", 1.0));
-        if (rAdapt && rAdapt.data && rAdapt.data.text) texts.push(rAdapt.data.text);
-      }
-
-      e.source.postMessage({ type: "ocr-result", id: m.id, texts, qrCodes, forensics, complete: hasNidAndDob(texts) }, "*");
-    } catch (err) {
-      e.source.postMessage({ type: "ocr-result", id: m.id, error: String((err && err.message) || err) }, "*");
-    } finally {
-      if (slot) slot.release();
-    }
-    return;
-  }
-
+  /* ------------------------------------------------------------ PDF Statement Analysis */
   if (m.type === "pdf-request") {
     try {
-      const buf = m.buffer ? m.buffer : await fetchPdfBuffer(m.url);
-      if (isPdfMagic(buf)) {
-        const { lines, structuredRows, meta } = await window.TPStmtPdf.extract(buf, m.passwords || []);
-        const analysis = window.TPStmt.analyze({
-          lines,
-          structuredRows,
-          meta,
-          customerName: m.customerName || "",
-          guarantorName: m.guarantorName || "",
-          guarantorRelation: m.guarantorRelation || "",
-          customerFather: m.customerFather || "",
-          customerMother: m.customerMother || "",
-          guarantorFather: m.guarantorFather || "",
-          guarantorMother: m.guarantorMother || "",
-          guarantorHusband: m.guarantorHusband || "",
-          spouseProof: m.spouseProof || "",
-          appDate: m.appDate || "",
-          cfg: m.cfg || {},
-          lang: m.lang || "bn",
-        });
-        e.source.postMessage({ type: "pdf-result", id: m.id, analysis, unlockedWith: meta.unlockedWith || "" }, "*");
-      } else {
-        const imgMime = detectImageMime(buf);
-        if (!imgMime) {
-          throw new Error("Attachment-টি PDF বা ছবি নয় (PDF ফাইল বাছুন বা Attachment Preview খুলুন)।");
-        }
-        const blobUrl = URL.createObjectURL(new Blob([buf], { type: imgMime }));
-        let slot = null;
-        try {
-          const [img, s] = await Promise.all([loadImageElement(blobUrl), acquireWorker()]);
-          slot = s;
-          await slot.worker.setParameters({ tessedit_pageseg_mode: "6" });
-          const { data } = await slot.worker.recognize(renderCanvas(img, 1400, 0, null, "gray", 1.35));
-          const lines = (data && data.text ? data.text.split(/\r?\n/) : []).map((x) => x.trim()).filter(Boolean);
+      let buf = (m.buffer && m.buffer.byteLength > 0) ? m.buffer : null;
+      if (!buf && m.url) {
+        buf = await fetchPdfBuffer(m.url);
+      }
+      if (!buf || !buf.byteLength) throw new Error("PDF ডাটা পাওয়া যায়নি");
+
+      if (!isPdfMagic(buf)) {
+        const mime = detectImageMime(buf);
+        if (mime) {
+          const blob = new Blob([buf], { type: mime });
+          const blobUrl = URL.createObjectURL(blob);
+          let img;
+          try { img = await loadRawImage(blobUrl); } finally { URL.revokeObjectURL(blobUrl); }
+          const slot = await acquireWorker();
+          let imgText = "";
+          try {
+            const r1 = await slot.worker.recognize(renderCanvas(img, 1800, 0, null, "gray", 1.25));
+            imgText = (r1 && r1.data && r1.data.text) || "";
+          } finally {
+            slot.release();
+          }
+          const lines = imgText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          const meta = { isImageAttachment: true, textChars: imgText.length };
           const analysis = window.TPStmt.analyze({
             lines,
             structuredRows: [],
-            meta: { producer: "Image Attachment", textChars: (data && data.text ? data.text.length : 0) },
+            meta,
             customerName: m.customerName || "",
             guarantorName: m.guarantorName || "",
             guarantorRelation: m.guarantorRelation || "",
             customerFather: m.customerFather || "",
             customerMother: m.customerMother || "",
+            customerHusband: m.customerHusband || "",
             guarantorFather: m.guarantorFather || "",
             guarantorMother: m.guarantorMother || "",
             guarantorHusband: m.guarantorHusband || "",
@@ -704,21 +556,197 @@ window.addEventListener("message", async (e) => {
             cfg: m.cfg || {},
             lang: m.lang || "bn",
           });
-          e.source.postMessage({ type: "pdf-result", id: m.id, analysis, isImageAttachment: true }, "*");
+          window.parent.postMessage({
+            type: "pdf-result",
+            id: m.id,
+            analysis,
+            unlockedWith: "",
+            isImageAttachment: true,
+          }, "*");
+          return;
+        }
+        throw new Error("ফাইলটি বৈধ PDF বা ছবি নয় (সম্ভবত পেজ/HTML এসেছে)");
+      }
+
+      const extracted = await window.TPStmtPdf.extractPdfWithPasswords(buf, m.passwords || []);
+      let lines = extracted.lines || [];
+      let structuredRows = extracted.structuredRows || [];
+      let meta = extracted.meta || {};
+
+      if ((meta.textChars || 0) < 40 && window.pdfjsLib) {
+        const task = window.pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), password: extracted.unlockedWith || undefined });
+        const doc = await task.promise;
+        const maxPages = Math.min(doc.numPages, 8);
+        const ocrTexts = [];
+        const slot = await acquireWorker();
+        try {
+          for (let p = 1; p <= maxPages; p++) {
+            const page = await doc.getPage(p);
+            const vp = page.getViewport({ scale: 2.0 });
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(vp.width);
+            canvas.height = Math.round(vp.height);
+            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+            enhanceStandardGrayscale(canvas, 1.3);
+            const r = await slot.worker.recognize(canvas);
+            if (r && r.data && r.data.text) ocrTexts.push(r.data.text);
+          }
         } finally {
-          if (slot) slot.release();
-          URL.revokeObjectURL(blobUrl);
+          slot.release();
+        }
+        const joinedOcr = ocrTexts.join("\n");
+        if (joinedOcr.trim().length > (meta.textChars || 0)) {
+          lines = joinedOcr.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          structuredRows = [];
+          meta = Object.assign({}, meta, { textChars: joinedOcr.length, ocrFallback: true });
         }
       }
-    } catch (err) {
-      e.source.postMessage({
+
+      const analysis = window.TPStmt.analyze({
+        lines,
+        structuredRows,
+        meta,
+        customerName: m.customerName || "",
+        guarantorName: m.guarantorName || "",
+        guarantorRelation: m.guarantorRelation || "",
+        customerFather: m.customerFather || "",
+        customerMother: m.customerMother || "",
+        customerHusband: m.customerHusband || "",
+        guarantorFather: m.guarantorFather || "",
+        guarantorMother: m.guarantorMother || "",
+        guarantorHusband: m.guarantorHusband || "",
+        spouseProof: m.spouseProof || "",
+        appDate: m.appDate || "",
+        cfg: m.cfg || {},
+        lang: m.lang || "bn",
+      });
+
+      window.parent.postMessage({
         type: "pdf-result",
         id: m.id,
-        error: String((err && err.message) || err),
-        passwordFailed: !!(err && err.passwordFailed),
+        analysis,
+        unlockedWith: extracted.unlockedWith || "",
+      }, "*");
+    } catch (err) {
+      const msg = String((err && err.message) || err || "PDF পড়া যায়নি");
+      const isPw = /password/i.test(msg);
+      window.parent.postMessage({
+        type: "pdf-result",
+        id: m.id,
+        passwordFailed: isPw,
+        error: isPw
+          ? "PDF Password-protected (Customer বা Guarantor কারো ফোন নম্বর দিয়ে খোলেনি)"
+          : msg,
       }, "*");
     }
+    return;
+  }
+
+  /* ------------------------------------------------------------ Image OCR (NID & IMEI) */
+  if (m.type !== "ocr-request") return;
+
+  try {
+    const img = await loadImageElement(m.url);
+    const forensics = analyzeImageForensics(img);
+    const w0 = img.naturalWidth || img.width || 800;
+    const h0 = img.naturalHeight || img.height || 500;
+    const isPortrait = h0 > w0 * 1.15;
+
+    let qrCodes = [];
+    if (m.mode !== "viewer") {
+      try { qrCodes = await scanQrAndBarcodes(img); } catch { qrCodes = []; }
+    }
+
+    const slot = await acquireWorker();
+    const w = slot.worker;
+    const texts = [];
+
+    try {
+      if (m.mode === "viewer") {
+        const r1 = await w.recognize(renderCanvas(img, 1800, 0, null, "gray", 1.25));
+        texts.push(r1.data.text);
+        if (!/\d(?:[\s-]?\d){13,}/.test(r1.data.text)) {
+          const r2 = await w.recognize(renderCanvas(img, 1800, 0, null, "red", 1.4));
+          texts.push(r2.data.text);
+        }
+        if (!/\d(?:[\s-]?\d){13,}/.test(texts.join("\n"))) {
+          const r3 = await w.recognize(renderCanvas(img, 1800, 0, null, "adaptive"));
+          texts.push(r3.data.text);
+        }
+      } else if (!isPortrait) {
+        if (m.side === "back") {
+          const rBack1 = await w.recognize(renderCanvas(img, 1650, 0, null, "gray", 1.3));
+          texts.push(rBack1.data.text);
+          if (!hasAnyUseful(texts)) {
+            const rBack2 = await w.recognize(renderCanvas(img, 1750, 0, { sx: 0.0, sy: 0.45, sw: 1.0, sh: 0.55 }, "adaptive"));
+            texts.push(rBack2.data.text);
+          }
+          if (!hasAnyUseful(texts)) {
+            const rBack3 = await w.recognize(renderCanvas(img, 1650, 180, null, "gray", 1.3));
+            texts.push(rBack3.data.text);
+          }
+        } else {
+          // Pass 1: Hologram-safe Standard Grayscale (fast & accurate for Smart NIDs)
+          const rGray = await w.recognize(renderCanvas(img, 1450, 0, null, "gray", 1.3));
+          texts.push(rGray.data.text);
+
+          // Pass 2: Cyan-Guilloche Safe (erases blue/cyan waves) if NID or DOB is missing
+          if (!hasNidAndDob(texts)) {
+            const rCyan = await w.recognize(renderCanvas(img, 1650, 0, { sx: 0.22, sy: 0.32, sw: 0.78, sh: 0.68 }, "cyan_safe", 1.25));
+            texts.push(rCyan.data.text);
+          }
+
+          // Pass 3: Red-ink enhancer (only if NID or DOB still missing — crucial for laminated red-text NIDs)
+          if (!hasNidAndDob(texts)) {
+            const rRed = await w.recognize(renderCanvas(img, 1650, 0, { sx: 0.25, sy: 0.35, sw: 0.75, sh: 0.65 }, "red", 1.55));
+            texts.push(rRed.data.text);
+          }
+
+          // Pass 4: Adaptive Local Thresholding + high-res bottom strip (handles glare, shadows, or small NID font)
+          if (!hasNidAndDob(texts)) {
+            const rAdapt = await w.recognize(renderCanvas(img, 1700, 0, { sx: 0.20, sy: 0.35, sw: 0.80, sh: 0.65 }, "adaptive"));
+            texts.push(rAdapt.data.text);
+          }
+
+          // Pass 5: Upside-down 180 deg fallback
+          if (!hasAnyUseful(texts)) {
+            const r180 = await w.recognize(renderCanvas(img, 1450, 180, null, "gray", 1.35));
+            texts.push(r180.data.text);
+            if (!hasNidAndDob(texts)) {
+              const r180Red = await w.recognize(renderCanvas(img, 1500, 180, null, "red", 1.55));
+              texts.push(r180Red.data.text);
+            }
+          }
+        }
+      } else {
+        // Portrait image (rotated 90/270 deg)
+        const rRot1 = await w.recognize(renderCanvas(img, 1450, 90, null, "gray", 1.3));
+        texts.push(rRot1.data.text);
+        if (!hasNidAndDob(texts)) {
+          const rRot1Cyan = await w.recognize(renderCanvas(img, 1550, 90, null, "cyan_safe", 1.25));
+          texts.push(rRot1Cyan.data.text);
+        }
+        if (!hasNidAndDob(texts)) {
+          const rRot1Red = await w.recognize(renderCanvas(img, 1550, 90, null, "red", 1.55));
+          texts.push(rRot1Red.data.text);
+        }
+        if (!hasAnyUseful(texts)) {
+          const rRot2 = await w.recognize(renderCanvas(img, 1450, 270, null, "gray", 1.3));
+          texts.push(rRot2.data.text);
+          if (!hasNidAndDob(texts)) {
+            const rRot2Red = await w.recognize(renderCanvas(img, 1550, 270, null, "red", 1.55));
+            texts.push(rRot2Red.data.text);
+          }
+        }
+      }
+    } finally {
+      slot.release();
+    }
+
+    window.parent.postMessage({ type: "ocr-result", id: m.id, texts, qrCodes, forensics }, "*");
+  } catch (err) {
+    window.parent.postMessage({ type: "ocr-result", id: m.id, error: String((err && err.message) || err) }, "*");
   }
 });
 
-parent.postMessage({ type: "ocr-ready" }, "*");
+window.parent.postMessage({ type: "ocr-ready" }, "*");
