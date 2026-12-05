@@ -36,7 +36,7 @@ DEFAULT_CONFIG = {
     "weekend_days": (4, 5),  # Monday=0 ... Friday=4, Saturday=5
     # Fairness margins: age is judged in decimal years (26.6 = 26y 7m) with a 6-month margin either side;
     # money thresholds get a small BDT margin (not MRP - that is a price, 49,999 stays below 50,000).
-    "age_tolerance_years": 0.5,
+    "age_tolerance_years": 1.0,   # internal policy (1 Dec): customer 18-63 / guarantor 20-63 are accepted silently; BP-facing SOP text stays 19-62 / 21-62
     "money_tolerance": 60,
     "statement_months": 3,
     # MRP below 50,000 with down payment >= 40%: guarantor call can be short (internal note only).

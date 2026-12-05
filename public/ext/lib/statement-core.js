@@ -984,7 +984,7 @@
     if (provider.id === "nagad") {
       const nfc = checkNagadFonts(m, en);
       if (nfc.checked) {
-        if (!nfc.ok) out.push({ level: "warn", text: nfc.warn });
+        if (!nfc.ok) out.push({ level: "warn", tamper: true, text: nfc.warn });
         else out.push({
           level: "ok",
           text: en
@@ -997,7 +997,7 @@
     if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
       const fc = checkBkashFonts(m, en);
       if (fc.checked) {
-        if (!fc.ok) out.push({ level: "warn", text: fc.warn });
+        if (!fc.ok) out.push({ level: "warn", tamper: true, text: fc.warn });
         else out.push({
           level: "ok",
           text: en
@@ -1015,6 +1015,7 @@
         if (Math.abs(sumIn - parsedInfo.overviewIn) > 0.05 || !outMatches) {
           out.push({
             level: "warn",
+            tamper: true,
             text: en
               ? "Overview Total In/Out does not match the sum of transaction rows — figures may have been edited."
               : "Overview-এর Total In/Out-এর সাথে লেনদেনের যোগফল মেলেনি — সংখ্যায় edit হয়ে থাকতে পারে।",

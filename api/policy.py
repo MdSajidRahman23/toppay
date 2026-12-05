@@ -30,7 +30,7 @@ SPEC = [
     {"key": "customer_age_max", "group": "বয়স", "label": "Customer-এর সর্বোচ্চ বয়স", "type": "int", "default": 62, "min": 10, "max": 100, "unit": "বছর"},
     {"key": "guarantor_age_min", "group": "বয়স", "label": "Guarantor-এর ন্যূনতম বয়স", "type": "int", "default": 21, "min": 10, "max": 100, "unit": "বছর"},
     {"key": "guarantor_age_max", "group": "বয়স", "label": "Guarantor-এর সর্বোচ্চ বয়স", "type": "int", "default": 62, "min": 10, "max": 100, "unit": "বছর"},
-    {"key": "age_tolerance_years", "group": "বয়স", "label": "বয়সের margin (দশমিক বছর, ০.৫ = ৬ মাস)", "type": "float", "default": 0.5, "min": 0, "max": 2, "unit": "বছর",
+    {"key": "age_tolerance_years", "group": "বয়স", "label": "বয়সের margin (দশমিক বছর, ০.৫ = ৬ মাস)", "type": "float", "default": 1.0, "min": 0, "max": 2, "unit": "বছর",
      "help": "Internal: সীমার এত কাছে থাকলে গ্রহণ করা হয়, BP-কে বলা হয় না।"},
     # --- Statement / money
     {"key": "statement_months", "group": "Statement ও লেনদেন", "label": "কত মাসের statement লাগবে", "type": "int", "default": 3, "min": 1, "max": 12, "unit": "মাস"},

@@ -1,7 +1,7 @@
 {
  "name": "TopPay Smart Decision Assistant",
- "version": "3.18.5",
- "generated": "2026-12-04T23:55:54",
+ "version": "3.19.2",
+ "generated": "2026-12-05T19:56:26",
  "files": [
   {
    "path": "README.md",
@@ -10,8 +10,8 @@
   },
   {
    "path": "alert-bg.js",
-   "size": 1688,
-   "sha256": "aa3e6735ba9940a697e88ec015b27cca9d3a89c21ae05b1117a0b1b0fd0b053a"
+   "size": 8540,
+   "sha256": "38aecbc4fc65539835560ff488003123aeba88cd1d60d5fee4e0eac722bf70a0"
   },
   {
    "path": "alert-offscreen.html",
@@ -20,23 +20,23 @@
   },
   {
    "path": "alert-offscreen.js",
-   "size": 1020,
-   "sha256": "071b1de9210a09e112ad7c6e043878f19c58a985c318841f89342b248382dd31"
+   "size": 1701,
+   "sha256": "7998cd58b8cf46ea82177e0e511a188b53fd0e11aa662f7c68e4d4bb657df1e3"
   },
   {
    "path": "alert-popup.html",
-   "size": 1037,
-   "sha256": "ade97c68dff5059dd0d075174190660a84c45fdb03317ad01ab4403ae813bb72"
+   "size": 1216,
+   "sha256": "1922b9cb033eba089ef707b0d3bd02975bb26279ae20710ea966c422887da71d"
   },
   {
    "path": "alert-popup.js",
-   "size": 876,
-   "sha256": "ca7870b5114e4bf8778cb5b5e30e1e7dd9977a4d3a87ccf5a52507069ad1fb07"
+   "size": 1064,
+   "sha256": "514ae418179a9821b6579e9875e8e1786906fe63b8386620c215ee6643a70c0d"
   },
   {
    "path": "alert.js",
-   "size": 6577,
-   "sha256": "6c8b4da919703c4e993ad5f15f097ee246e9d96bd51bbe2de08231cb585cc2b3"
+   "size": 10491,
+   "sha256": "98c2abe93af05e858aa2bd0cecfcd1081025166994331fc6e5a74af5a7172ca3"
   },
   {
    "path": "background.js",
@@ -45,18 +45,18 @@
   },
   {
    "path": "content.js",
-   "size": 106915,
-   "sha256": "c74f37237e01b56ae23a11b8c440c187e35f0ad97451cfa9f42194ebeaa69453"
+   "size": 110870,
+   "sha256": "9a1c7835a35be16a62a505ac67f7ff869c3f2e1c9d3c75d0ca15e12762239d66"
   },
   {
    "path": "core.js",
-   "size": 29000,
-   "sha256": "98b18ba1b9a6b6d23f4cfc6ece621836c9d03755ab4de661618cf02095edafa4"
+   "size": 29073,
+   "sha256": "d1344f8154d2cdaa983e07d20cc60cc6fe3d2a0257d327e9da2f02b7e55680bc"
   },
   {
    "path": "engine-local.js",
-   "size": 81183,
-   "sha256": "9b4aee8846b31ad9f95bc63c7278efab8222c87d3f525f7431d6c4aaaeeb964e"
+   "size": 81300,
+   "sha256": "0c83b9a4e678c533468fc4e05a0edf7fafcbb04a8010f19136c51f913ddeab77"
   },
   {
    "path": "injected.js",
@@ -65,8 +65,8 @@
   },
   {
    "path": "manifest.json",
-   "size": 1793,
-   "sha256": "ad40d15938dced578ef4e732da704f1da828e96050224cb13a544ca5976da74c"
+   "size": 1807,
+   "sha256": "d0e447b1ce64c8cdc1490e8dc235163889a602d412ff548dea4b76f4eb3a5dae"
   },
   {
    "path": "ocr.html",
@@ -120,8 +120,8 @@
   },
   {
    "path": "lib/statement-core.js",
-   "size": 61054,
-   "sha256": "76f99ce01921c290d249814f942285b9881f09237e1785b503fa4e7d2a5998de"
+   "size": 61108,
+   "sha256": "998598a941e777e44122a13d44c061e5ef1c534394bb49a1690830ab38024fbd"
   },
   {
    "path": "lib/statement-pdf.js",

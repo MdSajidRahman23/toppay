@@ -1,28 +1,51 @@
-// TopPay Audit Alert module (merged from toppay-alert v2.1).
-// Beeps when new "Pending Check / Pending Review" cases appear on the audit LIST page.
-// Does nothing on a case detail page, so it never fights with the Smart Decision scan.
+// TopPay Audit Alert module v3 (merged from toppay-alert).
+//  * Beeps when NEW data (Pending Check) or RETURN data (Pending Review) appears on the audit LIST page.
+//  * Works while you are inside an audit detail page too: the background keeps a hidden "watcher" list tab
+//    and every portal tab gets the banner. Detail pages are never scanned here, so Smart Decision is not slowed.
 (() => {
   "use strict";
   if (window.__tpAlertLoaded) return;
   window.__tpAlertLoaded = true;
 
-  let settings = { enabled: false, duration: 30, refresh: 0 };
+  const DEFAULTS = { enabled: false, duration: 30, refresh: 0, watcher: true, notify: true };
+  const COUNTS_KEY = "tp_alert_counts";
+  const TITLE_PREFIX = "🔔 NEW · ", TITLE_RE = /^🔔 NEW ·\s*/;
+  let settings = Object.assign({}, DEFAULTS);
+  let isWatcher = false;
   let banner = null, bannerTimer = null;
-  let lastTotal = null, lastRefresh = Date.now();
-  let checkQueued = false;
+  let lastCheck = null, lastReview = null, lastRefresh = Date.now();
+  let checkQueued = false, baselineDone = false;
+  let counts = null; // {check, review, ts} shared between tabs through storage.local
+  let chip = null;
 
   const onDetail = () => /\/detail\/[a-zA-Z0-9_-]+/i.test(location.pathname + " " + location.hash);
 
+  function send(msg, cb) {
+    try { chrome.runtime.sendMessage(msg, (r) => { void chrome.runtime.lastError; if (cb) cb(r); }); } catch (e) { /* extension reloaded */ }
+  }
+
   function loadSettings() {
-    chrome.storage.sync.get({ enabled: false, duration: 30, refresh: 0 }, (s) => {
+    chrome.storage.sync.get(DEFAULTS, (s) => {
       settings = s;
       if (!s.enabled) stopAlarm();
+      renderChip();
     });
   }
+  function loadCounts() {
+    chrome.storage.local.get(COUNTS_KEY, (o) => { counts = (o && o[COUNTS_KEY]) || null; renderChip(); });
+  }
   loadSettings();
+  loadCounts();
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === "sync") loadSettings();
+    if (area === "local" && ch[COUNTS_KEY]) { counts = ch[COUNTS_KEY].newValue || null; renderChip(); }
+  });
 
-  // ---- visible on-page toggle chip (bottom-left) so the alert is easy to find ----
-  let chip = null;
+  function askRole() { send({ type: "tp-alert-whoami" }, (r) => { isWatcher = Boolean(r && r.watcher); }); }
+  askRole();
+  setInterval(askRole, 5000);
+
+  // ---- visible on-page toggle chip (bottom-left): ON/OFF + live New / Return counts, also on detail pages ----
   function renderChip() {
     if (!document.body) return;
     if (!chip) {
@@ -32,43 +55,62 @@
         "position:fixed;left:16px;bottom:24px;z-index:2147483646;padding:8px 12px;border-radius:10px;" +
         "font:600 12px sans-serif;color:#fff;cursor:pointer;user-select:none;box-shadow:0 4px 14px rgba(0,0,0,.45);" +
         "border:1px solid rgba(255,255,255,.25)";
-      chip.title = "Click: alert ON/OFF. Beep time & auto-refresh: toolbar icon";
+      chip.title = "Click: alert ON/OFF. Beep time, auto-refresh, watcher: toolbar icon";
       chip.onclick = () => chrome.storage.sync.set({ enabled: !settings.enabled });
       document.body.appendChild(chip);
     }
-    chip.style.display = onDetail() ? "none" : "block";
     chip.style.background = settings.enabled ? "#16a34a" : "#475569";
-    chip.textContent = settings.enabled
-      ? "🔔 Alert ON" + (settings.refresh ? " · refresh " + settings.refresh + "s" : "")
-      : "🔕 Alert OFF";
+    if (!settings.enabled) { chip.textContent = "🔕 Alert OFF"; return; }
+    let t = "🔔 Alert ON";
+    if (counts && Date.now() - counts.ts < 15 * 60 * 1000) t += " · New " + counts.check + " · Return " + counts.review;
+    if (settings.refresh) t += " · ⟳" + settings.refresh + "s";
+    if (isWatcher) t += " · watcher";
+    chip.textContent = t;
   }
-  setInterval(renderChip, 500);
-  chrome.storage.onChanged.addListener((_c, area) => { if (area === "sync") loadSettings(); });
+  setInterval(renderChip, 1000);
 
-  function send(msg) {
-    try { chrome.runtime.sendMessage(msg).catch(() => {}); } catch (e) { /* extension reloaded */ }
-  }
-
-  function showBanner(seconds) {
-    if (banner) banner.remove();
-    clearTimeout(bannerTimer);
-    banner = document.createElement("div");
-    banner.textContent = "🔔 New data! Click to stop";
-    banner.style.cssText =
-      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;" +
-      "background:#e53935;color:#fff;padding:10px 18px;border-radius:8px;font:600 14px sans-serif;" +
-      "cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.5)";
-    banner.onclick = stopAlarm;
-    document.body.appendChild(banner);
-    bannerTimer = setTimeout(hideBanner, seconds * 1000);
-  }
+  // ---- banner (shown in every portal tab when the background broadcasts an alert) ----
   function hideBanner() {
     clearTimeout(bannerTimer);
     if (banner) { banner.remove(); banner = null; }
+    if (TITLE_RE.test(document.title)) document.title = document.title.replace(TITLE_RE, "");
   }
-  function startAlarm(seconds) { showBanner(seconds); send({ type: "tp-alert-start", seconds }); }
+  function showBanner(kinds, cnt, seconds) {
+    hideBanner();
+    const hasNew = kinds.includes("new"), hasRet = kinds.includes("return");
+    const parts = [];
+    if (hasNew) parts.push("🆕 New data · Pending Check" + (cnt && cnt.check != null ? " (" + cnt.check + ")" : ""));
+    if (hasRet) parts.push("↩ Return data · Pending Review" + (cnt && cnt.review != null ? " (" + cnt.review + ")" : ""));
+    if (!parts.length) parts.push("🔔 Alert test");
+    const bg = hasNew && hasRet ? "#dc2626" : hasRet ? "#ea580c" : hasNew ? "#2563eb" : "#475569";
+
+    banner = document.createElement("div");
+    banner.style.cssText =
+      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;gap:10px;align-items:center;" +
+      "background:" + bg + ";color:#fff;padding:10px 14px;border-radius:10px;font:600 14px sans-serif;" +
+      "box-shadow:0 4px 18px rgba(0,0,0,.55);border:2px solid rgba(255,255,255,.5)";
+    const label = document.createElement("span");
+    label.textContent = parts.join("   |   ");
+    label.style.cursor = "pointer";
+    label.title = "Click to stop the beep";
+    label.onclick = stopAlarm;
+    banner.appendChild(label);
+    const mkBtn = (txt, fn) => {
+      const b = document.createElement("button");
+      b.textContent = txt;
+      b.style.cssText = "cursor:pointer;border:0;border-radius:6px;padding:4px 10px;font:700 12px sans-serif;background:rgba(255,255,255,.92);color:#111";
+      b.onclick = (e) => { e.stopPropagation(); fn(); };
+      return b;
+    };
+    if (onDetail() || isWatcher) banner.appendChild(mkBtn("📋 Go to list", () => { send({ type: "tp-alert-open-list" }); stopAlarm(); }));
+    banner.appendChild(mkBtn("✖ Stop", stopAlarm));
+    document.body.appendChild(banner);
+    if (!TITLE_RE.test(document.title)) document.title = TITLE_PREFIX + document.title;
+    bannerTimer = setTimeout(hideBanner, (seconds || settings.duration || 30) * 1000);
+  }
   function stopAlarm() { hideBanner(); send({ type: "tp-alert-stop" }); }
 
+  // ---- list page scanning ----
   function readCounts() {
     const out = { check: 0, review: 0, found: false };
     document.querySelectorAll("label.el-radio-button").forEach((l) => {
@@ -82,11 +124,14 @@
     return out;
   }
 
-  // Which tab is active? Returns "pending" / "other" / null (unknown -> trust counts only)
+  // Which tab is active? "check" / "review" / "other" / null (unknown -> trust counts only)
   function activeTab() {
     const act = document.querySelector("label.el-radio-button.is-active");
     if (!act) return null;
-    return /^\s*Pending (Check|Review)/.test(act.textContent) ? "pending" : "other";
+    const t = act.textContent.replace(/\s+/g, " ").trim();
+    if (/^Pending Check/.test(t)) return "check";
+    if (/^Pending Review/.test(t)) return "review";
+    return "other";
   }
 
   // Stable key per case card: ID + masked phone
@@ -104,7 +149,7 @@
   // Seen cases are remembered (12h) so a page reload does not re-beep for the same cases.
   const SEEN_KEY = "tp_alert_seen", SEEN_TTL = 12 * 3600 * 1000;
   let seen = null; // {key: ts}, null until loaded
-  chrome.storage.local.get(SEEN_KEY, (o) => { seen = o[SEEN_KEY] || {}; });
+  chrome.storage.local.get(SEEN_KEY, (o) => { seen = (o && o[SEEN_KEY]) || {}; });
   function saveSeen() {
     const now = Date.now();
     Object.keys(seen).forEach((k) => { if (now - seen[k] > SEEN_TTL) delete seen[k]; });
@@ -113,9 +158,20 @@
     chrome.storage.local.set({ [SEEN_KEY]: seen });
   }
 
+  function publishCounts(c) {
+    if (!c.found) return;
+    const now = Date.now();
+    if (!counts || counts.check !== c.check || counts.review !== c.review || now - counts.ts > 60000) {
+      counts = { check: c.check, review: c.review, ts: now };
+      try { chrome.storage.local.set({ [COUNTS_KEY]: counts }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  // The watcher tab has no human clicking Search, so it refreshes itself (default every 20s).
   function maybeRefresh() {
-    if (!settings.enabled || !settings.refresh || onDetail()) return;
-    if (Date.now() - lastRefresh < settings.refresh * 1000 - 2000) return;
+    const every = isWatcher ? (settings.refresh || 20) : settings.refresh;
+    if (!settings.enabled || !every || onDetail()) return;
+    if (Date.now() - lastRefresh < every * 1000 - 2000) return;
     lastRefresh = Date.now();
     const btn = [...document.querySelectorAll("button")].find((b) => /^\s*Search\s*$/.test(b.textContent));
     if (btn) btn.click();
@@ -125,35 +181,46 @@
     if (!settings.enabled || onDetail() || seen === null) return;
     const c = readCounts();
     const tab = activeTab();
-    let isNew = false;
+    const kinds = new Set();
 
     // 1) A card we have not seen before, only while a Pending tab is showing (never on Approved/All...)
-    if (tab === "pending" || (tab === null && !c.found)) {
-      const now = Date.now(); let changed = false;
-      readCardKeys().forEach((k) => {
-        if (!seen[k]) { isNew = true; changed = true; }
-        seen[k] = now;
-      });
-      if (changed) saveSeen();
+    if (tab === "check" || tab === "review" || (tab === null && !c.found)) {
+      const keys = readCardKeys();
+      if (keys.size) {
+        const silent = !baselineDone && Object.keys(seen).length === 0; // very first scan: just learn what is there
+        baselineDone = true;
+        const now = Date.now(); let changed = false;
+        keys.forEach((k) => {
+          if (!seen[k]) { changed = true; if (!silent) kinds.add(tab === "review" ? "return" : "new"); }
+          seen[k] = now;
+        });
+        if (changed) saveSeen();
+      }
     }
-    // 2) Count tabs: total went up (works even if the card layout changes)
+    // 2) Count tabs: Pending Check went up = NEW data, Pending Review went up = RETURN data
     if (c.found) {
-      const total = c.check + c.review;
-      if (lastTotal !== null && total > lastTotal) isNew = true;
-      lastTotal = total;
+      if (lastCheck !== null && c.check > lastCheck) kinds.add("new");
+      if (lastReview !== null && c.review > lastReview) kinds.add("return");
+      lastCheck = c.check; lastReview = c.review;
+      publishCounts(c);
     }
-    if (isNew) startAlarm(settings.duration);
+    if (kinds.size) {
+      send({ type: "tp-alert-found", kinds: [...kinds], counts: { check: c.found ? c.check : null, review: c.found ? c.review : null } });
+    }
   }
 
   setInterval(() => { maybeRefresh(); check(); }, 1000);
   // DOM change -> check soon, but debounced so heavy detail pages are not slowed down
   new MutationObserver(() => {
-    if (checkQueued) return;
+    if (checkQueued || onDetail()) return;
     checkQueued = true;
     setTimeout(() => { checkQueued = false; check(); }, 300);
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === "tp-alert-tick") { maybeRefresh(); check(); }
+    if (!msg) return;
+    if (msg.type === "tp-alert-tick") { maybeRefresh(); check(); }
+    else if (msg.type === "tp-alert-show") showBanner(Array.isArray(msg.kinds) ? msg.kinds : [], msg.counts || {}, msg.seconds);
+    else if (msg.type === "tp-alert-hide") hideBanner();
   });
 })();

@@ -64,7 +64,7 @@ def test_statement_must_cover_three_months(months, returned):
 
 
 # ---------------------------------------------------------------- ages
-@pytest.mark.parametrize("age,expect", [(30, None), (18.6, None), (18.4, "customer_age"), (62.4, None), (62.6, "customer_age")])
+@pytest.mark.parametrize("age,expect", [(30, None), (18.1, None), (17.6, "customer_age"), (62.9, None), (63.1, "customer_age")])
 def test_customer_age(age, expect):
     r = ev(customer_age=age)
     assert (expect in keys(r, "reject")) if expect else ("customer_age" not in keys(r))
@@ -77,7 +77,7 @@ def test_customer_age_reject_has_params_and_english_template():
     assert r["status"] == STATUS_REJECTED
 
 
-@pytest.mark.parametrize("age,tid", [(65, "gua.02"), (20, "gua.04")])
+@pytest.mark.parametrize("age,tid", [(65, "gua.02"), (19, "gua.04")])
 def test_guarantor_age_return(age, tid):
     r = ev(guarantor_age=age)
     x = [a for a in r["reasons"] if a["key"] == "guarantor_age"][0]
@@ -86,8 +86,9 @@ def test_guarantor_age_return(age, tid):
 
 
 def test_guarantor_age_margin_accepted():
-    assert "guarantor_age" not in keys(ev(guarantor_age=20.6))
-    assert "guarantor_age" not in keys(ev(guarantor_age=62.4))
+    # internal policy (1 Dec): guarantor 20-63 is accepted silently (BP-facing SOP range stays 21-62)
+    assert "guarantor_age" not in keys(ev(guarantor_age=20.2))
+    assert "guarantor_age" not in keys(ev(guarantor_age=62.9))
 
 
 # ---------------------------------------------------------------- engine returns ids, never text

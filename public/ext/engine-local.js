@@ -13,7 +13,7 @@
     customer_age_max: 62,
     guarantor_age_min: 21,
     guarantor_age_max: 62,
-    age_tolerance_years: 0.5,
+    age_tolerance_years: 1.0,   // internal policy (1 Dec): customer 18-63 / guarantor 20-63 accepted silently; BP-facing text stays 19-62 / 21-62
     statement_months: 3,
     min_month_tx: 2000,
     fast_track_tx: 6000,

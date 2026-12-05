@@ -583,6 +583,7 @@
     const manual = [];
     const add = (tid, kind, key) => { if (!ignored || !ignored.has(key)) manual.push({ tid, kind, key }); };
     if (st.stmt_password_failed === true) add("stm.10", "return", "stmt:password");
+    if (st.stmt_tamper === true) add("rej.25", "reject", "stmt:tamper");
     if (st.stmt_return_tid) add(st.stmt_return_tid, "return", "stmt:holder");
     const validSpouseProof = st.answers && ["marriage_certificate", "child_nid", "qr_birth_certificate"].includes(st.answers.spouse_proof);
     if (rel === "spouse" && Boolean(data.name_mismatch) && !String(st.guar_husband || "").trim() && !validSpouseProof && st.stmt_return_tid !== "stm.16") {

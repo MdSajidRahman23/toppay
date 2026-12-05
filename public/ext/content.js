@@ -103,6 +103,16 @@
     try { localStorage.setItem("tp_ext_lang", ui.lang); } catch {}
     render();
   }
+  /* v3.19.1: PDF password = Customer / Guarantor phone. A masked ("017****8108") or short number can never open it. */
+  const phoneMasked = (v) => /[*xX\u2022\u00b7]/.test(String(v || "")) || Core.digitsOf(v).length < 10;
+  const phoneUsable = (v) => Boolean(v) && !phoneMasked(v) && /^01[3-9]\d{8}$/.test(Core.normalizePhone(v));
+  const phonesKey = (st) => [phoneUsable(st.customer_phone) ? Core.normalizePhone(st.customer_phone) : "", phoneUsable(st.guarantor_phone) ? Core.normalizePhone(st.guarantor_phone) : ""].join("|");
+  function setPhone(st, key, v) {
+    if (!v || st[key] === v) return false;
+    if (!st[key] || phoneMasked(st[key])) { st[key] = v; return true; }   // never replace a full number with a masked one
+    return false;
+  }
+
   function state() {
     const id = orderIdFromUrl();
     if (!cache[id]) {
@@ -173,7 +183,7 @@
     const nid = pick("idCardNo", "nidNo", "idNumber", "certNo", "identityNo");
     if (nid && !st.nid_no) { st.nid_no = nid; touched = true; }
     const cPhone = pick("customerPhone", "userPhone", "buyerPhone", "mobile", "phone");
-    if (cPhone && !st.customer_phone) { st.customer_phone = cPhone; touched = true; }
+    if (cPhone && setPhone(st, "customer_phone", cPhone)) touched = true;
     const osr = pick("salespersonPhone", "osrPhone", "promoterPhone", "shopPhone");
     if (osr && !st.osr_phone) { st.osr_phone = osr; touched = true; }
     const fam = pick("familyPhone", "familyContactPhone", "homePhone");
@@ -181,7 +191,7 @@
     const gName = pick("guarantorName", "emergencyContactName", "urgentName");
     if (gName && !st.guarantor_name) { st.guarantor_name = gName; touched = true; }
     const gPhone = pick("guarantorPhone", "emergencyContactPhone", "urgentPhone");
-    if (gPhone && !st.guarantor_phone) { st.guarantor_phone = gPhone; touched = true; }
+    if (gPhone && setPhone(st, "guarantor_phone", gPhone)) touched = true;
     const colName = pick("colleagueName", "workmateName");
     if (colName && !st.colleague_name) { st.colleague_name = colName; touched = true; }
     const colPhone = pick("colleaguePhone", "colleagueContactPhone", "workmatePhone");
@@ -355,10 +365,10 @@
     const set = (key, label) => { const v = findCardOrLabelValue(label); if (v) st[key] = v; };
     set("osr_phone", "Shop Salesperson Contact No.");
     set("store_risk", "Store Risk Category");
-    set("customer_phone", "Customer Phone");
+    { const v = findCardOrLabelValue("Customer Phone"); if (v) setPhone(st, "customer_phone", v); }
     set("nid_no", "ID Card No.");
     set("guarantor_name", "Guarantor Name");
-    set("guarantor_phone", "Guarantor Phone");
+    { const v = findCardOrLabelValue("Guarantor Phone"); if (v) setPhone(st, "guarantor_phone", v); }
     set("colleague_name", "Colleague name");
     set("colleague_phone", "Colleague contact number");
     set("relation", "Relation");
@@ -467,9 +477,10 @@
     const t = Core.dhakaToday();
     const appDate = `${t.y}-${String(t.m).padStart(2, "0")}-${String(t.d).padStart(2, "0")}`;
     const passwords = [
-      st.customer_phone ? Core.normalizePhone(st.customer_phone) : "",
-      st.guarantor_phone ? Core.normalizePhone(st.guarantor_phone) : "",
+      phoneUsable(st.customer_phone) ? Core.normalizePhone(st.customer_phone) : "",
+      phoneUsable(st.guarantor_phone) ? Core.normalizePhone(st.guarantor_phone) : "",
     ].filter(Boolean);
+    st.stmt_pw_key = phonesKey(st);
     const rel = st.relation_key || (st.answers && st.answers.guarantor_relation) || Core.mapRelation(st.relation) || "";
     const p = ui.policy || {};
     const cfg = {
@@ -568,6 +579,7 @@
     st.stmt_months_covered = a.sop.covered;
     st.stmt_forbidden_hits = Array.isArray(a.forbiddenHits) ? a.forbiddenHits : [];
     st.stmt_forbidden_hit = st.stmt_forbidden_hits.length > 0;
+    st.stmt_tamper = Array.isArray(a.signals) && a.signals.some((s) => s && s.tamper === true);
     refreshStatementRelation(st);
     if (st.answers && Object.prototype.hasOwnProperty.call(st.answers, "name_mismatch")) {
       delete st.answers.name_mismatch;
@@ -645,6 +657,33 @@
     }
   }
 
+  /* v3.19.2: phones live only on the "Basic & Identity" tab. The PDF can be captured (network) before that tab was ever
+     opened, so make sure a full Customer/Guarantor phone is known BEFORE trying passwords. */
+  async function waitForPhones(st) {
+    const have = () => phoneUsable(st.customer_phone) || phoneUsable(st.guarantor_phone);
+    if (have()) return;
+    try { extract(); } catch (e) { /* ignore */ }
+    if (have()) return;
+    if (ui.scanning) {                                   // the auto-scan is about to open that tab itself
+      for (let i = 0; i < 20 && !have(); i++) await sleep(200);
+      return;
+    }
+    const names = ["Product Installments", "Basic & Identity", "Audit History", "Attachment Information"];
+    const norm = (el) => (el.textContent || "").replace(/\s+/g, " ").trim();
+    const tabs = Array.from(document.querySelectorAll(".el-tabs__item, [role='tab']")).filter((el) => names.includes(norm(el)));
+    const basic = tabs.find((el) => norm(el) === "Basic & Identity");
+    if (!basic) return;
+    const active = tabs.find((el) => /is-active/.test(el.className || "") || el.getAttribute("aria-selected") === "true");
+    if (active === basic) return;
+    try {
+      basic.click();
+      await sleep(320);
+      extract();
+    } finally {
+      if (active) { try { active.click(); } catch (e) { /* ignore */ } await sleep(60); }
+    }
+  }
+
   async function maybeAnalyzeBestPdf(st, force) {
     if (st.stmt_running) {
       if (force) st.stmt_pending_recheck = true;
@@ -666,6 +705,7 @@
     render();
 
     try {
+      await waitForPhones(st);
       let res = await analyzePdfInSandbox(st, top.url, false);
       let anyPwFail = Boolean(res && res.passwordFailed);
       if ((!res || !res.analysis) && st.pdf_candidates.length > 1) {
@@ -706,6 +746,18 @@
       }
     }
   }
+
+  /* v3.19.1: PDF failed on password while a phone was still missing/masked -> re-read automatically
+     as soon as a usable Customer/Guarantor phone shows up (it is scraped from another tab / API later). */
+  setInterval(() => {
+    try {
+      const st = state();
+      if (!isDetailPage() || !st || st.stmt_running || st.stmt_probing || !st.pdf_candidates.length) return;
+      if (!(st.stmt_password_failed || (st.stmt_error && !st.stmt_analysis))) return;
+      const k = phonesKey(st);
+      if (k !== "|" && k !== st.stmt_pw_key) maybeAnalyzeBestPdf(st, true);
+    } catch (e) { /* ignore */ }
+  }, 1500);
 
   async function analyzeLocalPdfFile(st, file) {
     if (!file || st.stmt_running) return;
@@ -1170,6 +1222,11 @@
         kids.push(h("div", { style: "color:#fbbf24;font-size:11px;font-weight:700;margin-top:3px" },
           tr("↩ Auto Return (stm.10) যুক্ত হয়েছে — Customer বা Guarantor কারো নম্বর দিয়ে PDF ওপেন হয়নি।",
              "↩ Auto Return (stm.10) added — PDF did not open with Customer or Guarantor phone.")));
+        const cOk = phoneUsable(st.customer_phone), gOk = phoneUsable(st.guarantor_phone);
+        const last4 = (v) => (Core.digitsOf(v).slice(-4) || "?");
+        kids.push(h("div", { class: "tp-muted", style: "margin-top:3px" },
+          tr(`Password হিসেবে চেষ্টা: Customer ${cOk ? "…" + last4(st.customer_phone) : "❌ পূর্ণ নম্বর নেই (masked/খালি)"} · Guarantor ${gOk ? "…" + last4(st.guarantor_phone) : "❌ পূর্ণ নম্বর নেই (masked/খালি)"}। পূর্ণ নম্বর পেলে নিজে থেকেই আবার পড়বে।`,
+             `Password tried: Customer ${cOk ? "…" + last4(st.customer_phone) : "❌ no full number (masked/empty)"} · Guarantor ${gOk ? "…" + last4(st.guarantor_phone) : "❌ no full number (masked/empty)"}. Re-reads automatically once a full number is found.`)));
       }
       kids.push(pdfPickerButton(st));
       return h("div", { class: "tp-card" }, kids);
