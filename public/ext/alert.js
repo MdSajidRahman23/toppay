@@ -7,7 +7,8 @@
   if (window.__tpAlertLoaded) return;
   window.__tpAlertLoaded = true;
 
-  const DEFAULTS = { enabled: false, duration: 30, refresh: 0, watcher: true, notify: true };
+  const DEFAULTS = { enabled: false, duration: 30, refresh: 20, watcher: true, notify: true }; // refresh: seconds, -1 = Off
+  const normSettings = (s) => { const o = Object.assign({}, DEFAULTS, s); if (!o.refresh) o.refresh = 20; return o; }; // old default 0 (=Off) made the list never refresh
   const COUNTS_KEY = "tp_alert_counts";
   const TITLE_PREFIX = "🔔 NEW · ", TITLE_RE = /^🔔 NEW ·\s*/;
   let settings = Object.assign({}, DEFAULTS);
@@ -16,7 +17,18 @@
   let lastCheck = null, lastReview = null, lastRefresh = Date.now();
   let checkQueued = false, baselineDone = false;
   let counts = null; // {check, review, ts} shared between tabs through storage.local
-  let chip = null;
+  let chip = null, countsLoaded = false, lastScan = 0, missingSearch = 0;
+  const timers = [];
+  let observer = null;
+
+  // After an extension reload/update the old copy of this script is orphaned: stop it quietly.
+  const alive = () => { try { return Boolean(chrome.runtime && chrome.runtime.id); } catch (e) { return false; } };
+  function cleanup() {
+    timers.forEach(clearInterval);
+    try { if (observer) observer.disconnect(); } catch (e) { /* ignore */ }
+    try { if (banner) banner.remove(); if (chip) chip.remove(); } catch (e) { /* ignore */ }
+  }
+  const every = (fn, ms) => { timers.push(setInterval(() => { if (!alive()) { cleanup(); return; } fn(); }, ms)); };
 
   const onDetail = () => /\/detail\/[a-zA-Z0-9_-]+/i.test(location.pathname + " " + location.hash);
 
@@ -26,13 +38,19 @@
 
   function loadSettings() {
     chrome.storage.sync.get(DEFAULTS, (s) => {
-      settings = s;
-      if (!s.enabled) stopAlarm();
+      settings = normSettings(s);
+      if (!settings.enabled) stopAlarm();
       renderChip();
     });
   }
   function loadCounts() {
-    chrome.storage.local.get(COUNTS_KEY, (o) => { counts = (o && o[COUNTS_KEY]) || null; renderChip(); });
+    chrome.storage.local.get(COUNTS_KEY, (o) => {
+      counts = (o && o[COUNTS_KEY]) || null;
+      // Page reloads must not lose the baseline, otherwise "went up" can never be seen after a reload.
+      if (counts && lastCheck === null && Date.now() - counts.ts < 30 * 60 * 1000) { lastCheck = counts.check; lastReview = counts.review; }
+      countsLoaded = true;
+      renderChip();
+    });
   }
   loadSettings();
   loadCounts();
@@ -43,31 +61,33 @@
 
   function askRole() { send({ type: "tp-alert-whoami" }, (r) => { isWatcher = Boolean(r && r.watcher); }); }
   askRole();
-  setInterval(askRole, 5000);
+  every(askRole, 5000);
 
   // ---- visible on-page toggle chip (bottom-left): ON/OFF + live New / Return counts, also on detail pages ----
   function renderChip() {
     if (!document.body) return;
     if (!chip) {
+      const old = document.getElementById("tp-alert-chip");
+      if (old) old.remove();
       chip = document.createElement("div");
       chip.id = "tp-alert-chip";
       chip.style.cssText =
         "position:fixed;left:16px;bottom:24px;z-index:2147483646;padding:8px 12px;border-radius:10px;" +
         "font:600 12px sans-serif;color:#fff;cursor:pointer;user-select:none;box-shadow:0 4px 14px rgba(0,0,0,.45);" +
         "border:1px solid rgba(255,255,255,.25)";
-      chip.title = "Click: alert ON/OFF. Beep time, auto-refresh, watcher: toolbar icon";
       chip.onclick = () => chrome.storage.sync.set({ enabled: !settings.enabled });
       document.body.appendChild(chip);
     }
+    chip.title = "Click: alert ON/OFF. Beep time, auto-refresh, watcher: toolbar icon" + (lastScan ? "\nLast scan: " + new Date(lastScan).toLocaleTimeString() : "");
     chip.style.background = settings.enabled ? "#16a34a" : "#475569";
     if (!settings.enabled) { chip.textContent = "🔕 Alert OFF"; return; }
     let t = "🔔 Alert ON";
     if (counts && Date.now() - counts.ts < 15 * 60 * 1000) t += " · New " + counts.check + " · Return " + counts.review;
-    if (settings.refresh) t += " · ⟳" + settings.refresh + "s";
+    if (settings.refresh > 0) t += " · ⟳" + settings.refresh + "s";
     if (isWatcher) t += " · watcher";
     chip.textContent = t;
   }
-  setInterval(renderChip, 1000);
+  every(renderChip, 1000);
 
   // ---- banner (shown in every portal tab when the background broadcasts an alert) ----
   function hideBanner() {
@@ -167,18 +187,32 @@
     }
   }
 
-  // The watcher tab has no human clicking Search, so it refreshes itself (default every 20s).
+  // Auto refresh: the portal never re-fetches the list by itself, so we click Search every N seconds.
+  // The hidden watcher tab additionally does a full reload every 3 minutes (the baseline survives reloads).
+  const HR_KEY = "tp_alert_hr";
+  function lastHardReload() { try { return +sessionStorage.getItem(HR_KEY) || 0; } catch (e) { return 0; } }
+  function refreshEvery() {
+    const r = settings.refresh;
+    if (r === -1) return isWatcher ? 20 : 0;   // Off for your own tab; the watcher still needs to poll
+    return r > 0 ? r : 20;
+  }
   function maybeRefresh() {
-    const every = isWatcher ? (settings.refresh || 20) : settings.refresh;
-    if (!settings.enabled || !every || onDetail()) return;
-    if (Date.now() - lastRefresh < every * 1000 - 2000) return;
-    lastRefresh = Date.now();
+    const sec = refreshEvery();
+    if (!settings.enabled || !sec || onDetail()) return;
+    const now = Date.now();
+    if (now - lastRefresh < sec * 1000 - 2000) return;
+    lastRefresh = now;
+    if (isWatcher && (now - lastHardReload() >= 180000 || missingSearch >= 3)) {
+      try { sessionStorage.setItem(HR_KEY, String(now)); } catch (e) { /* ignore */ }
+      location.reload();
+      return;
+    }
     const btn = [...document.querySelectorAll("button")].find((b) => /^\s*Search\s*$/.test(b.textContent));
-    if (btn) btn.click();
+    if (btn) { btn.click(); missingSearch = 0; } else missingSearch++;
   }
 
   function check() {
-    if (!settings.enabled || onDetail() || seen === null) return;
+    if (!settings.enabled || onDetail() || seen === null || !countsLoaded) return;
     const c = readCounts();
     const tab = activeTab();
     const kinds = new Set();
@@ -199,6 +233,7 @@
     }
     // 2) Count tabs: Pending Check went up = NEW data, Pending Review went up = RETURN data
     if (c.found) {
+      lastScan = Date.now();
       if (lastCheck !== null && c.check > lastCheck) kinds.add("new");
       if (lastReview !== null && c.review > lastReview) kinds.add("return");
       lastCheck = c.check; lastReview = c.review;
@@ -209,16 +244,17 @@
     }
   }
 
-  setInterval(() => { maybeRefresh(); check(); }, 1000);
+  every(() => { maybeRefresh(); check(); }, 1000);
   // DOM change -> check soon, but debounced so heavy detail pages are not slowed down
-  new MutationObserver(() => {
-    if (checkQueued || onDetail()) return;
+  observer = new MutationObserver(() => {
+    if (checkQueued || onDetail() || !alive()) return;
     checkQueued = true;
     setTimeout(() => { checkQueued = false; check(); }, 300);
-  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg) return;
+    if (!msg || !alive()) return;
     if (msg.type === "tp-alert-tick") { maybeRefresh(); check(); }
     else if (msg.type === "tp-alert-show") showBanner(Array.isArray(msg.kinds) ? msg.kinds : [], msg.counts || {}, msg.seconds);
     else if (msg.type === "tp-alert-hide") hideBanner();

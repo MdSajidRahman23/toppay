@@ -1,7 +1,7 @@
 {
  "name": "TopPay Smart Decision Assistant",
- "version": "3.19.2",
- "generated": "2026-12-05T19:56:26",
+ "version": "3.19.3",
+ "generated": "2026-12-06T10:43:25",
  "files": [
   {
    "path": "README.md",
@@ -10,8 +10,8 @@
   },
   {
    "path": "alert-bg.js",
-   "size": 8540,
-   "sha256": "38aecbc4fc65539835560ff488003123aeba88cd1d60d5fee4e0eac722bf70a0"
+   "size": 9134,
+   "sha256": "93f037132a11c8e0b47b51235b4cab515ad48def17d956843d5de38867be35db"
   },
   {
    "path": "alert-offscreen.html",
@@ -25,18 +25,18 @@
   },
   {
    "path": "alert-popup.html",
-   "size": 1216,
-   "sha256": "1922b9cb033eba089ef707b0d3bd02975bb26279ae20710ea966c422887da71d"
+   "size": 1231,
+   "sha256": "f45163dcc43074a526ec630ccbdbe05102deb95ab836acebfd19b20b942b5503"
   },
   {
    "path": "alert-popup.js",
-   "size": 1064,
-   "sha256": "514ae418179a9821b6579e9875e8e1786906fe63b8386620c215ee6643a70c0d"
+   "size": 1155,
+   "sha256": "2d9a69d7c4724a7d6e22344bc8cca2b12358167ac5eb3dd5efa31c00759a9acc"
   },
   {
    "path": "alert.js",
-   "size": 10491,
-   "sha256": "98c2abe93af05e858aa2bd0cecfcd1081025166994331fc6e5a74af5a7172ca3"
+   "size": 12583,
+   "sha256": "7de511df1188c7f286ac1c7b856694acf21641da3a08ff3fd2b87ce7a9399528"
   },
   {
    "path": "background.js",
@@ -65,8 +65,8 @@
   },
   {
    "path": "manifest.json",
-   "size": 1807,
-   "sha256": "d0e447b1ce64c8cdc1490e8dc235163889a602d412ff548dea4b76f4eb3a5dae"
+   "size": 1820,
+   "sha256": "d619377a6e99f222b9c88f652b22fbe754a33647aaf3d4e271796445547effe1"
   },
   {
    "path": "ocr.html",

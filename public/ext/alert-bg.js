@@ -6,7 +6,7 @@
 (function () {
   const PORTAL = ["https://web.toppaybd.com/*", "http://web.toppaybd.com/*"];
   const LIST_URL = "https://web.toppaybd.com/member/user-audit";
-  const DEFAULTS = { enabled: false, duration: 30, refresh: 0, watcher: true, notify: true };
+  const DEFAULTS = { enabled: false, duration: 30, refresh: 20, watcher: true, notify: true };
   const isDetail = (u) => /\/detail\/[A-Za-z0-9_-]+/i.test(u || "");
   const isList = (u) => /\/member\/user-audit/i.test(u || "") && !isDetail(u);
 
@@ -164,6 +164,16 @@
       if (!a) chrome.alarms.create("tp-alert-wake", { periodInMinutes: 0.5 });
     });
   }
+  // Open portal tabs keep an orphaned (dead) copy of the old script after an extension reload/update, which is why
+  // the alert only worked after pressing F5. Re-inject the alert module so no manual refresh is needed any more.
+  async function reinject() {
+    try {
+      (await portalTabs()).forEach((t) => {
+        chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["alert.js"] }).catch(() => {});
+      });
+    } catch (e) { /* ignore */ }
+  }
+  chrome.runtime.onInstalled.addListener((d) => { if (d && (d.reason === "update" || d.reason === "install")) reinject(); });
   chrome.runtime.onInstalled.addListener(setupAlarm);
   chrome.runtime.onStartup.addListener(setupAlarm);
   setupAlarm();

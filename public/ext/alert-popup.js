@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
-chrome.storage.sync.get({ enabled: false, duration: 30, refresh: 0, watcher: true, notify: true }, s => {
+chrome.storage.sync.get({ enabled: false, duration: 30, refresh: 20, watcher: true, notify: true }, s => {
+  if (!s.refresh) s.refresh = 20; // old default 0 meant Off, so the list never refreshed
   $("enabled").checked = s.enabled;
   $("watcher").checked = s.watcher;
   $("notify").checked = s.notify;
