@@ -6,7 +6,7 @@
 (function () {
   const PORTAL = ["https://web.toppaybd.com/*", "http://web.toppaybd.com/*"];
   const LIST_URL = "https://web.toppaybd.com/member/user-audit";
-  const DEFAULTS = { enabled: false, duration: 30, refresh: 20, watcher: true, notify: true };
+  const DEFAULTS = { enabled: false, duration: 30, refresh: 15, watcher: true, notify: true };
   const isDetail = (u) => /\/detail\/[A-Za-z0-9_-]+/i.test(u || "");
   const isList = (u) => /\/member\/user-audit/i.test(u || "") && !isDetail(u);
 

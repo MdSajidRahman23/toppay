@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TopPay Smart Decision Assistant",
-  "version": "3.19.3",
+  "version": "3.19.4",
   "description": "Auto-scans full audit details on open, auto-captures & reads Salary Slip / bKash Statement PDFs, scans NID front/back + MRZ + PDF417 with Adaptive OCR & Multi-Layer Tamper/Fake Detection, checks dual IMEI & phones, and applies SOP rules. Also beeps when new Pending Check/Review cases arrive.",
   "host_permissions": [
     "https://web.toppaybd.com/*",

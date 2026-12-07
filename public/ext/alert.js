@@ -7,8 +7,8 @@
   if (window.__tpAlertLoaded) return;
   window.__tpAlertLoaded = true;
 
-  const DEFAULTS = { enabled: false, duration: 30, refresh: 20, watcher: true, notify: true }; // refresh: seconds, -1 = Off
-  const normSettings = (s) => { const o = Object.assign({}, DEFAULTS, s); if (!o.refresh) o.refresh = 20; return o; }; // old default 0 (=Off) made the list never refresh
+  const DEFAULTS = { enabled: false, duration: 30, refresh: 15, watcher: true, notify: true }; // refresh: seconds, -1 = Off
+  const normSettings = (s) => { const o = Object.assign({}, DEFAULTS, s); if (!o.refresh) o.refresh = 15; return o; }; // old default 0 (=Off) made the list never refresh
   const COUNTS_KEY = "tp_alert_counts";
   const TITLE_PREFIX = "🔔 NEW · ", TITLE_RE = /^🔔 NEW ·\s*/;
   let settings = Object.assign({}, DEFAULTS);
@@ -17,7 +17,7 @@
   let lastCheck = null, lastReview = null, lastRefresh = Date.now();
   let checkQueued = false, baselineDone = false;
   let counts = null; // {check, review, ts} shared between tabs through storage.local
-  let chip = null, countsLoaded = false, lastScan = 0, missingSearch = 0;
+  let chip = null, countsLoaded = false, lastScan = 0;
   const timers = [];
   let observer = null;
 
@@ -30,6 +30,8 @@
   }
   const every = (fn, ms) => { timers.push(setInterval(() => { if (!alive()) { cleanup(); return; } fn(); }, ms)); };
 
+  const onList = () => /\/member\/user-audit/i.test(location.pathname) && !/\/detail\//i.test(location.pathname);
+  const loadedAt = Date.now();
   const onDetail = () => /\/detail\/[a-zA-Z0-9_-]+/i.test(location.pathname + " " + location.hash);
 
   function send(msg, cb) {
@@ -187,32 +189,48 @@
     }
   }
 
-  // Auto refresh: the portal never re-fetches the list by itself, so we click Search every N seconds.
-  // The hidden watcher tab additionally does a full reload every 3 minutes (the baseline survives reloads).
-  const HR_KEY = "tp_alert_hr";
-  function lastHardReload() { try { return +sessionStorage.getItem(HR_KEY) || 0; } catch (e) { return 0; } }
+  // Auto refresh = FULL page reload of the audit list. The portal only updates the "Pending Check (n)" /
+  // "Pending Review (n)" counts on a full reload (a Search click refreshes only the rows), so the counts - and
+  // therefore the New / Return alert - stayed stale. Detail pages and all other pages are never reloaded.
   function refreshEvery() {
     const r = settings.refresh;
-    if (r === -1) return isWatcher ? 20 : 0;   // Off for your own tab; the watcher still needs to poll
-    return r > 0 ? r : 20;
+    if (r === -1) return isWatcher ? 15 : 0;   // Off for your own tab; the hidden watcher still has to poll
+    return r > 0 ? r : 15;
+  }
+  // Do not yank a page the human is working on (typing in a filter, a dialog open, an alert still showing).
+  function userBusy() {
+    if (banner) return true;
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && ae.value) return true;
+    const dlg = [...document.querySelectorAll(".el-dialog__wrapper, .el-message-box__wrapper")].some((e) => e.offsetParent !== null || getComputedStyle(e).display !== "none");
+    return dlg;
   }
   function maybeRefresh() {
     const sec = refreshEvery();
-    if (!settings.enabled || !sec || onDetail()) return;
+    if (!settings.enabled || !sec || !onList()) return;
     const now = Date.now();
-    if (now - lastRefresh < sec * 1000 - 2000) return;
+    if (now - lastRefresh < sec * 1000 - 1500) return;
+    if (!isWatcher && userBusy()) return;     // try again on the next tick
     lastRefresh = now;
-    if (isWatcher && (now - lastHardReload() >= 180000 || missingSearch >= 3)) {
-      try { sessionStorage.setItem(HR_KEY, String(now)); } catch (e) { /* ignore */ }
-      location.reload();
-      return;
-    }
-    const btn = [...document.querySelectorAll("button")].find((b) => /^\s*Search\s*$/.test(b.textContent));
-    if (btn) { btn.click(); missingSearch = 0; } else missingSearch++;
+    location.reload();
+  }
+
+  // After a reload the counts first render as 0 for a moment. Only trust them once the page has settled.
+  let rawKey = "", rawSince = 0;
+  function settled(c) {
+    const now = Date.now();
+    if (now - loadedAt < 3500) return false;
+    if (document.querySelector(".el-loading-mask")) { rawKey = ""; return false; }
+    const key = c.check + "/" + c.review;
+    if (key !== rawKey) { rawKey = key; rawSince = now; return false; }
+    if (now - rawSince < 2000) return false;
+    // 0/0 straight after a reload while we remember something bigger = data not loaded yet, wait a bit longer
+    if (c.check === 0 && c.review === 0 && counts && (counts.check > 0 || counts.review > 0) && now - loadedAt < 9000) return false;
+    return true;
   }
 
   function check() {
-    if (!settings.enabled || onDetail() || seen === null || !countsLoaded) return;
+    if (!settings.enabled || !onList() || seen === null || !countsLoaded) return;
     const c = readCounts();
     const tab = activeTab();
     const kinds = new Set();
@@ -232,7 +250,7 @@
       }
     }
     // 2) Count tabs: Pending Check went up = NEW data, Pending Review went up = RETURN data
-    if (c.found) {
+    if (c.found && settled(c)) {
       lastScan = Date.now();
       if (lastCheck !== null && c.check > lastCheck) kinds.add("new");
       if (lastReview !== null && c.review > lastReview) kinds.add("return");
@@ -247,7 +265,7 @@
   every(() => { maybeRefresh(); check(); }, 1000);
   // DOM change -> check soon, but debounced so heavy detail pages are not slowed down
   observer = new MutationObserver(() => {
-    if (checkQueued || onDetail() || !alive()) return;
+    if (checkQueued || !onList() || !alive()) return;
     checkQueued = true;
     setTimeout(() => { checkQueued = false; check(); }, 300);
   });
