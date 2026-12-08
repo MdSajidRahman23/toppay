@@ -1,0 +1,115 @@
+// Nagad "Statement of Account" – synthetic data only (no real customer data in tests).
+const test = require("node:test"), assert = require("node:assert");
+const T = require("../../public/js/statement-core.js");
+
+function build(spec) {
+  // spec: [date, time, type, with, drcr, amount]; fee rows are written like the real statement: fee first, then the main row
+  let bal = 1000, sl = 0; const lines = [
+    "Statement of Account", "SAMPLE CUSTOMER NAME",
+    "Statement Generation Date  : 16-Nov-2026 03:06:52 PM", "Statement Period  : 2025-11-16 TO 2026-11-16",
+    "Account No.  : 01700000001", "Sl.  Txn Date Time  Txn ID  Txn Type  Txn with  Dr/Cr  Amount  Balance"];
+  const f = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  let id = 1000;
+  for (const [d, t, type, w, dc, amt, fee] of spec) {
+    const tid = "TX" + (id++) + "AB";
+    if (fee) { bal -= fee; lines.push(`${++sl}  ${d} ${t}  ${tid}  ${type}-SERVICE_FEE  SYSTEM  DEBIT  ${f(fee)}  ${f(bal)}`); }
+    bal += dc === "CREDIT" ? amt : -amt;
+    lines.push(`${++sl}  ${d} ${t}  ${tid}  ${type}  ${w}  ${dc}  ${f(amt)}  ${f(bal)}`);
+  }
+  lines.push("This is a system generated statement and requires no signature", "Contact : info@nagad.com.bd | nagad.com.bd | 16167");
+  return lines;
+}
+const SPEC = [
+  ["12-Aug-2026", "08:32:05 PM", "CASH IN", "01711111111", "CREDIT", 305],
+  ["14-Aug-2026", "09:00:00 AM", "CASH OUT", "01722222222", "DEBIT", 300, 2.59],
+  ["03-Sep-2026", "12:39:46 PM", "TOP UP (VIA USER)", "01733333333", "DEBIT", 20],
+  ["02-Oct-2026", "10:10:30 PM", "P2P", "01744444444", "CREDIT", 2500],
+  ["03-Oct-2026", "02:34:17 PM", "CASH OUT", "01755555555", "DEBIT", 1500, 5.0],
+  ["04-Oct-2026", "04:12:27 PM", "REWARD DISBURSEMENT (ST-CU)", "SYSTEM", "CREDIT", 5],
+  ["12-Nov-2026", "11:00:00 AM", "CASH IN", "01766666666", "CREDIT", 9000],   // inside the last 7 days -> excluded
+];
+
+test("nagad: provider detected, phone numbers are NEVER read as money", () => {
+  const lines = build(SPEC);
+  const prov = T.detectProvider(lines);
+  assert.equal(prov.id, "nagad");
+  const r = T.parseRows(lines, [], prov);
+  assert.equal(r.rows.length, SPEC.length);                // fee rows are not counted as transactions
+  assert.ok(r.rows.every((x) => x.in < 100000 && x.out < 100000));
+  const octOut = r.rows.filter((x) => x.date.startsWith("2026-10")).reduce((s, x) => s + x.out, 0);
+  assert.equal(octOut, 1500);
+});
+
+test("nagad: month total = Debit + Credit (no fee rows), 7 days excluded", () => {
+  const lines = build(SPEC);
+  const r = T.parseRows(lines, [], T.detectProvider(lines));
+  const s = T.sopCheck(r.rows, "2026-11-16", {}, lines);
+  const m = Object.fromEntries(s.months.map((x) => [x.month, x]));
+  assert.deepEqual([m["2026-08"].in, m["2026-08"].out], [305, 300]);
+  assert.deepEqual([m["2026-09"].in, m["2026-09"].out], [0, 20]);
+  assert.deepEqual([m["2026-10"].in, m["2026-10"].out], [2505, 1500]);
+  assert.equal(s.best, 4005);
+  assert.equal(s.total3, 605 + 20 + 4005);
+});
+
+test("nagad: genuine statement -> no tamper flag; balance and Sl. checks pass", () => {
+  const lines = build(SPEC);
+  const a = T.analyze({ lines, structuredRows: [], meta: { producer: "iText Core 7.2.3", creationDate: "D:20261116090652+00'00'", modDate: "D:20261116090652+00'00'", revisions: 1, fontNames: ["Helvetica", "Helvetica-Bold", "Helvetica-BoldOblique"], textChars: 900 }, appDate: "2026-11-16", customerName: "Sample Customer Name", lang: "bn" });
+  assert.equal(a.provider.id, "nagad");
+  assert.equal(a.balance.broken, 0);
+  assert.ok(!a.signals.some((s) => s.tamper), JSON.stringify(a.signals));
+  assert.ok(!a.signals.some((s) => s.level === "warn"), JSON.stringify(a.signals));
+});
+
+test("nagad: a deleted row is caught (Sl. gap + balance break) and is a tamper flag", () => {
+  const lines = build(SPEC);
+  const i = lines.findIndex((l) => /TOP UP/.test(l));
+  lines.splice(i, 1);
+  const a = T.analyze({ lines, structuredRows: [], meta: { producer: "iText Core 7.2.3", creationDate: "D:20261116090652+00'00'", fontNames: ["Helvetica", "Helvetica-Bold"], textChars: 900 }, appDate: "2026-11-16", lang: "bn" });
+  assert.ok(a.signals.some((s) => s.tamper && /Sl\./.test(s.text)));
+  assert.ok(a.balance.broken >= 1);
+});
+
+test("nagad: edited amount breaks the running balance", () => {
+  const lines = build(SPEC);
+  const i = lines.findIndex((l) => /\bP2P\b/.test(l));
+  lines[i] = lines[i].replace("2,500.00", "9,500.00");
+  const a = T.analyze({ lines, structuredRows: [], meta: { producer: "iText Core 7.2.3", fontNames: ["Helvetica", "Helvetica-Bold"], textChars: 900 }, appDate: "2026-11-16", lang: "bn" });
+  assert.ok(a.balance.broken >= 1);
+});
+
+test("nagad: generation time far from PDF creation time = advisory warning only", () => {
+  const lines = build(SPEC);
+  const a = T.analyze({ lines, structuredRows: [], meta: { producer: "iText Core 7.2.3", creationDate: "D:20261115090652+00'00'", fontNames: ["Helvetica", "Helvetica-Bold"], textChars: 900 }, appDate: "2026-11-16", lang: "bn" });
+  const w = a.signals.find((s) => /Generation Date/.test(s.text));
+  assert.ok(w && w.level === "warn" && !w.tamper);
+});
+
+test("nagad: unparsed row-looking line makes Sl. gap advisory, not a hard flag", () => {
+  const lines = build(SPEC);
+  const i = lines.findIndex((l) => /TOP UP/.test(l));
+  lines[i] = lines[i].replace("DEBIT", "DEBIT  ??");          // line no longer matches the row pattern
+  const a = T.analyze({ lines, structuredRows: [], meta: { producer: "iText Core 7.2.3", fontNames: ["Helvetica", "Helvetica-Bold"], textChars: 900 }, appDate: "2026-11-16", lang: "bn" });
+  assert.ok(!a.signals.some((s) => s.tamper && /Sl\./.test(s.text)));
+});
+
+test("nagad: closing Card Balance must equal the last row balance (advisory)", () => {
+  const lines = build(SPEC);
+  const last = lines.filter((l) => /\b(DEBIT|CREDIT)\b/.test(l)).pop().trim().split(/\s+/).pop();   // balance of the last row
+  const ok = T.analyze({ lines: [...lines, `Card Balance  :  ${last}`], structuredRows: [], meta: {}, appDate: "2026-11-16", customerName: "Sample Customer Name", lang: "en" });
+  assert.ok(ok.signals.some((x) => x.level === "ok" && /Closing Card Balance matches/.test(x.text)));
+  const bad = T.analyze({ lines: [...lines, "Card Balance  :  7,777.00"], structuredRows: [], meta: {}, appDate: "2026-11-16", customerName: "Sample Customer Name", lang: "en" });
+  const w = bad.signals.find((x) => x.level === "warn" && /Card Balance/.test(x.text));
+  assert.ok(w && !w.tamper);                                   // advisory only, never a hard flag
+});
+
+test("nagad: a row layout we do not recognise never falls into the bKash column parser (phones are not amounts)", () => {
+  // no Sl. column -> NAGAD_ROW_RE does not match; structuredRows put the phone number where bKash expects an amount
+  const lines = ["Statement of Account", "SAMPLE CUSTOMER NAME", "Statement Generation Date  : 16-Nov-2026 03:06:52 PM", "Account No.  : 01700000001",
+    "12-Aug-2026 08:32:05 PM  74OOUUI7  CASH IN  01911111111  CREDIT  500.00  544.70", "nagad.com.bd"];
+  const structured = [{ page: 1, y: 700, text: lines[4], parts: [{ x: 72, s: "12-Aug-2026" }, { x: 420, s: "01911111111" }, { x: 560, s: "500.00" }, { x: 600, s: "544.70" }] }];
+  const prov = T.detectProvider(lines);
+  assert.equal(prov.id, "nagad");
+  const r = T.parseRows(lines, structured, prov);
+  assert.ok(r.rows.every((x) => x.in < 1e6 && x.out < 1e6));
+});

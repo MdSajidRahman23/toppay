@@ -336,7 +336,7 @@
           status: "match",
           ok: true,
           returnTid: null,
-          text: `✅ ${label} সম্পর্ক মিলেছে: দুজনের বাবা ("${custFather}") ও মায়ের ("${guarMother}") নাম একই আছে।`,
+          text: `✅ ${label} সম্পর্ক মিলেছে: দুজনের বাবা ("${custFather}") ও মায়ের ("${custMother}") নাম একই আছে।`,
         };
       }
       return {
@@ -471,13 +471,14 @@
     return hits;
   }
 
+  const BKASH_STRICT_DATE_RE = /^\d{2}-[A-Za-z]{3}-\d{2,4}\b/;
   const BKASH_ROW_DATE_RE = /^(?:\d{2}-[A-Za-z]{3}-\d{2,4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/;
 
   function parseBkashStructured(structuredRows) {
     if (!Array.isArray(structuredRows) || !structuredRows.length) return null;
     const rows = [];
     let overviewOut = null, overviewIn = null;
-    let colMinX = 330, outStart = 340, outEnd = 405, inEnd = 465, chgEnd = 515;
+    let colMinX = 330, outStart = 340, outEnd = 405, inEnd = 465, chgEnd = 515, sawHeader = false;
 
     for (let i = 0; i < structuredRows.length; i++) {
       const r = structuredRows[i];
@@ -488,6 +489,7 @@
         const pChg = r.parts.find((p) => /Charge/i.test(p.s));
         const pBal = r.parts.find((p) => /Balance/i.test(p.s));
         if (pOut && pIn && pBal) {
+          sawHeader = true;
           outStart = Math.max(250, pOut.x - 18);
           colMinX = outStart - 10;
           outEnd = (pOut.x + pIn.x) / 2 + 6;
@@ -500,7 +502,9 @@
       const mIn = /^Total In:\s*([\d,]+\.\d{2})/i.exec(txt);
       if (mIn) overviewIn = parseAmount(mIn[1]);
 
-      const dtPart = r.parts.find((p) => p.x < 95 && BKASH_ROW_DATE_RE.test(p.s.trim()));
+      // slash / ISO dates are accepted only when the bKash column header (Cash Out | Cash In | Balance) was really seen;
+      // otherwise only the classic "05-Aug-26" form is trusted (a bank/other layout must fall back to the line parser)
+      const dtPart = r.parts.find((p) => p.x < 95 && (sawHeader ? BKASH_ROW_DATE_RE : BKASH_STRICT_DATE_RE).test(p.s.trim()));
       if (!dtPart) continue;
       const f = findDate(dtPart.s.trim());
       if (!f) continue;
@@ -695,45 +699,74 @@
     return { rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false };
   }
 
-  /* ---- Nagad "Statement of Account" ----
-     Row:  Sl.  DD-Mon-YYYY hh:mm:ss AM/PM  TxnID  Txn Type  [Txn with: 01XXXXXXXXX | SYSTEM]  CREDIT|DEBIT  Amount  Balance
-     * direction is written explicitly (CREDIT = in, DEBIT = out) - never guessed, never read from the phone column
-     * the service fee is its OWN row ("...-SERVICE_FEE", SYSTEM, DEBIT) sharing the Txn ID of the main row
-       -> shown in the table but it is not a customer transaction, so it must not be added to the in/out totals
-     * the last page ends with "Card Balance" which equals the balance of the last row */
-  const NAGAD_ROW_RE = /^(?:(\d{1,5})\s+)?(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)\s+([A-Za-z0-9]{6,14})\s+(.+?)\s+(CREDIT|DEBIT)\s+(-?[\d,]+(?:\.\d{1,2})?)\s+(-?[\d,]+(?:\.\d{1,2})?)$/i;
+
+  /* ------------------------------------------------------------ Nagad "Statement of Account" parser
+     Nagad rows look like:  Sl.  DD-Mon-YYYY hh:mm:ss AM  TxnID  Txn Type  Txn with  DEBIT|CREDIT  Amount  Balance
+     - Direction comes ONLY from the Dr/Cr word (CREDIT = in, DEBIT = out). Phone numbers / Txn IDs are never read as money.
+     - "…SERVICE_FEE" rows (SYSTEM, DEBIT) are Nagad's own charge, not a customer transaction: they are NOT counted in the
+       monthly total, they are attached as "charge" to the next real row so the running-balance check still works.
+     - Every other Dr/Cr row is counted (Cash In/Out, P2P, Payment, Recharge, Reward ...) as per the SOP "Debit + Credit" rule. */
+  const NAGAD_ROW_RE = /^\s*(\d{1,5})\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)\s+([A-Za-z0-9]{5,20})\s+(.+?)\s+(\S+)\s+(DEBIT|CREDIT)\s+([\d,]+\.\d{1,2})\s+(-?[\d,]+\.\d{1,2})\s*$/i;
+  const NAGAD_FEE_RE = /SERVICE[_\s-]*FEE|\bCHARGE\b|\bFEE\b|\bVAT\b/i;
   function parseNagadRows(lines) {
-    const rows = [];
-    let closingBalance = null;
+    const rows = [], skipped = [], serials = [];
+    let pendingFee = 0, rowLike = 0, generatedAt = null, closingBalance = null, lastBalance = null;
     for (const raw of lines || []) {
       const line = toAscii(raw).replace(/\s+/g, " ").trim();
-      const cb = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
-      if (cb) closingBalance = parseAmount(cb[1]);
+      const g = /Statement Generation Date\s*:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)/i.exec(line);
+      if (g) {
+        const gd = findDate(g[1]);
+        const t = gd ? parseTimestamp(gd.date, g[2]) : null;
+        if (t !== null) generatedAt = t - 6 * 3600 * 1000;   // printed in Bangladesh time (UTC+6) -> real UTC instant
+      }
+      const cbm = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
+      if (cbm) closingBalance = parseAmount(cbm[1]);
+      if (/\b(DEBIT|CREDIT)\b/i.test(line) && /\b\d{1,2}-[A-Za-z]{3}-\d{4}\b/.test(line)) rowLike++;
       const m = NAGAD_ROW_RE.exec(line);
-      if (!m) continue;
-      const f = findDate(m[2]);
-      const amount = parseAmount(m[7]), balance = parseAmount(m[8]);
-      if (!f || amount === null || balance === null) continue;
-      let type = m[5].trim(), party = "";
-      const w = /\s+(SYSTEM|\d{10,13})$/i.exec(type);
-      if (w) { party = w[1]; type = type.slice(0, w.index).trim(); }
-      const dir = /^CREDIT$/i.test(m[6]) ? "in" : "out";
+      if (!m) {
+        // a dated line that is not a normal row -> tell the reviewer instead of silently dropping it
+        if (/^\d{1,5}\s+\d{1,2}-[A-Za-z]{3}-\d{4}\b/.test(line)) skipped.push(line);
+        continue;
+      }
+      const d = findDate(m[2]);
+      if (!d) { skipped.push(line); continue; }
+      serials.push(+m[1]);
+      const type = m[5], amount = parseAmount(m[8]), balance = parseAmount(m[9]);
+      if (amount === null) { skipped.push(line); continue; }
+      if (balance !== null) lastBalance = balance;
+      const isCredit = /^CREDIT$/i.test(m[7]);
+      if (NAGAD_FEE_RE.test(type) && !isCredit) { pendingFee += amount; continue; }
+      const ts = parseTimestamp(d.date, m[3]);
       rows.push({
-        date: f.date,
-        ts: parseTimestamp(f.date, m[3]),
-        trxId: m[4],
-        text: line,
-        type,
-        party,
-        in: dir === "in" ? Math.abs(amount) : 0,
-        out: dir === "out" ? Math.abs(amount) : 0,
-        charge: 0,
-        balance,
-        dir,
-        isFee: /SERVICE[_\s-]*FEE/i.test(type),
+        date: d.date, ts, trxId: m[4], text: line,
+        in: isCredit ? amount : 0, out: isCredit ? 0 : amount,
+        charge: pendingFee ? -pendingFee : 0, balance, dir: isCredit ? "in" : "out",
       });
+      pendingFee = 0;
     }
-    return { rows, closingBalance };
+    if (!rows.length) return null;
+    // "Sl." numbers run 1,2,3 ... without a gap in a genuine statement. A missing number = a row was deleted.
+    const uniq = [...new Set(serials)].sort((a, b) => a - b);
+    const missing = [];
+    for (let i = 1; i < uniq.length; i++) for (let n = uniq[i - 1] + 1; n < uniq[i] && missing.length < 20; n++) missing.push(n);
+    if (uniq.length && uniq[0] > 1) for (let n = 1; n < uniq[0] && missing.length < 20; n++) missing.push(n);
+    const reliable = rowLike === serials.length && skipped.length === 0;   // every row-looking line was read -> gaps are real
+    return {
+      rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true,
+      nagad: { serialsSeen: serials.length, missingSerials: missing, duplicateSerials: serials.length - uniq.length, reliable, generatedAt, closingBalance, lastBalance },
+    };
+  }
+  /* PDF date "D:20261116090652+06'00'" -> real UTC milliseconds (honours the offset; no offset = UTC) */
+  function pdfDateMs(s) {
+    const m = /D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*(Z|[+-]\d{2}'?(?:\d{2})?'?)?/.exec(s || "");
+    if (!m) return null;
+    let ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    const z = m[7];
+    if (z && z !== "Z") {
+      const t = /([+-])(\d{2})'?(\d{2})?/.exec(z);
+      if (t) ms -= (t[1] === "-" ? -1 : 1) * ((+t[2]) * 60 + (+(t[3] || 0))) * 60000;
+    }
+    return ms;
   }
 
   function parseRows(lines, structuredRows, provider) {
@@ -743,8 +776,9 @@
 
     if (provider && provider.id === "nagad") {
       const ng = parseNagadRows(lines);
-      if (ng.rows.length >= 3) return { rows: ng.rows, skipped: [], overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true, closingBalance: ng.closingBalance };
-      // layout not recognised (e.g. OCR text): fall through to the generic line parser, NOT the bKash column parser
+      if (ng) return ng;
+      // layout not recognised (OCR text / variant): generic line parser below - NEVER the bKash column parser,
+      // it reads the "Txn with" phone numbers as amounts
     } else {
       const bk = parseBkashStructured(structuredRows);
       if (bk) return bk;
@@ -827,7 +861,6 @@
     const cutoff = addDays(safeAppIso, -c.excludeLastDays);
     const per = Object.fromEntries(months.map((k) => [k, { month: k, in: 0, out: 0, count: 0 }]));
     for (const r of rows) {
-      if (r.isFee) continue;            // Nagad "...-SERVICE_FEE" rows are charges, not customer transactions
       if (r.date > cutoff) continue;
       const p = per[monthKey(r.date)];
       if (p) { p.in += r.in; p.out += r.out; p.count++; }
@@ -1029,6 +1062,47 @@
       out.push({ level: "info", text: en ? "No PDF producer metadata found." : "PDF-এ producer তথ্য নেই।" });
     }
 
+    if (provider.id === "nagad" && parsedInfo && parsedInfo.nagad) {
+      const ng = parsedInfo.nagad;
+      if (ng.missingSerials.length || ng.duplicateSerials) {
+        out.push({
+          level: "warn",
+          tamper: ng.reliable,   // only a hard flag when every row-like line was read; otherwise advisory
+          text: en
+            ? `⚠️ Nagad Sl. numbers are not continuous${ng.missingSerials.length ? ` — missing Sl. ${ng.missingSerials.slice(0, 8).join(", ")}` : ""}${ng.duplicateSerials ? ` — ${ng.duplicateSerials} repeated Sl.` : ""} (a row may have been deleted/added).`
+            : `⚠️ Nagad Sl. নম্বর ধারাবাহিক নয়${ng.missingSerials.length ? ` — নেই: ${ng.missingSerials.slice(0, 8).join(", ")}` : ""}${ng.duplicateSerials ? ` — ${ng.duplicateSerials}টি Sl. repeat` : ""} (কোনো লেনদেন মুছে/যোগ করা হতে পারে)।`,
+        });
+      } else if (ng.serialsSeen > 2) {
+        out.push({ level: "ok", text: en ? `Nagad Sl. numbers are continuous (1–${ng.serialsSeen}).` : `Nagad Sl. নম্বর ১ থেকে ${ng.serialsSeen} পর্যন্ত ধারাবাহিক আছে।` });
+      }
+      if (ng.closingBalance != null && ng.lastBalance != null) {
+        if (Math.abs(ng.lastBalance - ng.closingBalance) > 0.015) {
+          out.push({
+            level: "warn",   // advisory
+            text: en
+              ? `⚠️ Closing "Card Balance" (${ng.closingBalance}) does not match the balance of the last transaction row (${ng.lastBalance}).`
+              : `⚠️ শেষের "Card Balance" (${ng.closingBalance}) আর সর্বশেষ লেনদেনের balance (${ng.lastBalance}) মেলেনি।`,
+          });
+        } else {
+          out.push({ level: "ok", text: en ? "Closing Card Balance matches the last transaction row." : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।" });
+        }
+      }
+      const created = pdfDateMs(m.creationDate);
+      if (ng.generatedAt != null && created != null) {
+        const diffMin = Math.abs(created - ng.generatedAt) / 60000;
+        if (diffMin > 15) {
+          out.push({
+            level: "warn",   // advisory only: never rejects by itself
+            text: en
+              ? `⚠️ "Statement Generation Date" printed in the PDF differs from the PDF creation time by ${Math.round(diffMin)} min — check manually.`
+              : `⚠️ PDF-এ লেখা "Statement Generation Date" ও PDF তৈরির সময়ে ${Math.round(diffMin)} মিনিট ফারাক — হাতে যাচাই করুন।`,
+          });
+        } else {
+          out.push({ level: "ok", text: en ? "Statement Generation Date matches the PDF creation time." : "Statement Generation Date ও PDF তৈরির সময় মিলেছে।" });
+        }
+      }
+    }
+
     if (provider.id === "nagad") {
       const nfc = checkNagadFonts(m, en);
       if (nfc.checked) {
@@ -1140,27 +1214,6 @@
           ? `PDF has ${m.revisions} save revisions — may have been edited after generation.`
           : `PDF-এ ${m.revisions}টি save-revision আছে — তৈরির পর edit হয়ে থাকতে পারে।`,
       });
-    }
-    if (parsedInfo && parsedInfo.isNagadLayout && parsedInfo.closingBalance !== null && rows && rows.length) {
-      const asc = rows[0].date <= rows[rows.length - 1].date;
-      const last = asc ? rows[rows.length - 1] : rows[0];
-      if (typeof last.balance === "number") {
-        if (Math.abs(last.balance - parsedInfo.closingBalance) > 0.015) {
-          out.push({
-            level: "warn",
-            text: en
-              ? `⚠️ Closing "Card Balance" (${parsedInfo.closingBalance}) does not match the balance of the last transaction row (${last.balance}).`
-              : `⚠️ শেষের "Card Balance" (${parsedInfo.closingBalance}) আর সর্বশেষ লেনদেনের balance (${last.balance}) মেলেনি।`,
-          });
-        } else {
-          out.push({
-            level: "ok",
-            text: en
-              ? "Closing Card Balance matches the last transaction row."
-              : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।",
-          });
-        }
-      }
     }
     if (bal && bal.checked >= 3) {
       if (bal.broken > 0) {
@@ -1395,6 +1448,7 @@
     sopCheck,
     balanceCheck,
     validateTransactionIntegrity,
+    parseNagadRows,
     signals,
     findHolderName,
     evaluateHolder,

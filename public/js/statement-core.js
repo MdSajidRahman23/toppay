@@ -49,10 +49,6 @@
     return dp[a.length][b.length];
   }
 
-  /* Strict bKash / Nagad username vs NID name match:
-     - Honorific titles (Md, Mst, Mrs, Mr, Ms, Miss, etc.) are ignored.
-     - Passes ONLY if total alphabet mismatch across the name is <= 1.
-     - If > 1 alphabet mismatches, returns { ok: false, level: "mismatch", diff, problem } explaining exact issue. */
   function strictNameMatch(nidName, stmtName) {
     const A = nameTokens(nidName);
     const B = nameTokens(stmtName);
@@ -124,9 +120,6 @@
     };
   }
 
-  /* Lenient name matching for family/relation NID checks (Father/Mother/Husband):
-     - Ignores titles like Mrs, Mr, Mst, Md (e.g. "Mrs Sufia Begum" == "Sufia Begum").
-     - Allows spelling differences ("banan vul hole problem nai"). */
   function relationWordMatch(a, b) {
     if (a === b) return 1;
     if (a.length === 1 || b.length === 1) return a[0] === b[0] ? 0.75 : 0;
@@ -164,7 +157,6 @@
     return strictNameMatch(a, b);
   }
 
-  /* Verify Customer & Guarantor Relationship rules */
   function verifyGuarantorRelation(opts) {
     const o = opts || {};
     const rel = String(o.relation || "").toLowerCase().trim();
@@ -377,13 +369,51 @@
     [/\b(\d{1,2})[\s-]([A-Za-z]{3})[a-z]*[\s,-]+(\d{4})\b/, (m) => (MON[m[2].toLowerCase()] ? iso(+m[3], MON[m[2].toLowerCase()], +m[1]) : null)],
     [/\b(\d{1,2})[\s-]([A-Za-z]{3})[\s-](\d{2})\b/, (m) => (MON[m[2].toLowerCase()] ? iso(2000 + (+m[3]), MON[m[2].toLowerCase()], +m[1]) : null)],
   ];
+
+  function parseTimestamp(isoDate, rawText) {
+    if (!isoDate || !rawText) return null;
+    const m = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?\b/i.exec(toAscii(rawText));
+    if (!m) return null;
+    let hh = +m[1];
+    const mm = +m[2];
+    const ss = +(m[3] || 0);
+    const ap = (m[4] || "").toUpperCase();
+    if (mm > 59 || ss > 59) return null;
+    if (ap === "PM" && hh < 12) hh += 12;
+    else if (ap === "AM" && hh === 12) hh = 0;
+    if (hh > 23) return null;
+    const ms = Date.parse(`${isoDate}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}Z`);
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  function extractTrxId(rawText, isBkash) {
+    const s = toAscii(rawText);
+    if (isBkash) {
+      const explicit = /TRX\s*ID\s*[:\-]?\s*([A-Z0-9]{8,12})\b/i.exec(s);
+      if (explicit && /\d/.test(explicit[1])) return explicit[1].toUpperCase();
+      const tok = /\b(?=[A-Z0-9]{10}\b)(?=.*[A-Z])(?=.*\d)[A-Z0-9]{10}\b/.exec(s);
+      return tok ? tok[0] : null;
+    }
+    const explicit = /TRX\s*ID\s*[:\-]?\s*([A-Za-z0-9]+)/i.exec(s);
+    if (explicit) return explicit[1];
+    const tok = /\b(?=[A-Za-z0-9]{8,14}\b)(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]+\b/.exec(s);
+    return tok ? tok[0] : null;
+  }
+
   function findDate(line) {
     const s = toAscii(line);
     for (const [re, fn] of DATE_RES) {
       const m = re.exec(s);
       if (m) {
         const d = fn(m);
-        if (d) return { date: d, rest: (s.slice(0, m.index) + " " + s.slice(m.index + m[0].length)).replace(/\b\d{1,2}:\d{2}(:\d{2})?\s*([AP]M)?/gi, " ") };
+        if (d) {
+          const ts = parseTimestamp(d, s);
+          return {
+            date: d,
+            ts,
+            rest: (s.slice(0, m.index) + " " + s.slice(m.index + m[0].length)).replace(/\b\d{1,2}:\d{2}(:\d{2})?\s*([AP]M)?/gi, " "),
+          };
+        }
       }
     }
     return null;
@@ -404,19 +434,16 @@
     const tail = lines.slice(-20).join(" ");
     const combined = head + " " + tail;
 
-    // 1. Explicit Nagad Statement header/footer (check before generic "Statement of Account" since Nagad uses "Statement of Account")
     if (/ডাক বিভাগের ডিজিটাল লেনদেন|nagad\.com\.bd|Nagad\s*(?:Statement|Account|Wallet|Customer)/i.test(combined)
         || (/Statement Generation Date/i.test(head) && /Last KYC Status/i.test(head))
         || (/\bnagad\b|নগদ/i.test(topHead) && !/transfer\s*to|send\s*money\s*to|wallet/i.test(topHead))) {
       return PROVIDERS.find((p) => p.id === "nagad");
     }
 
-    // 2. Explicit bKash Statement header/footer
     if (/bKash\s*Statement|bKash\s*Account|Customer\s*Wallet|16247|bkash\.com/i.test(combined)) {
       return PROVIDERS.find((p) => p.id === "bkash");
     }
 
-    // 3. Explicit Bank Statement header or Withdraw/Deposit table columns
     const hasBankTableCols = (/\bWithdraw\b/i.test(head) && /\bDeposit\b/i.test(head))
       || (/\bDebit\b/i.test(head) && /\bCredit\b/i.test(head) && /\bBalance\b/i.test(head) && !/bkash|nagad/i.test(topHead));
     if (BANK_HEADER_RE.test(topHead) || hasBankTableCols) {
@@ -444,11 +471,14 @@
     return hits;
   }
 
+  const BKASH_STRICT_DATE_RE = /^\d{2}-[A-Za-z]{3}-\d{2,4}\b/;
+  const BKASH_ROW_DATE_RE = /^(?:\d{2}-[A-Za-z]{3}-\d{2,4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b/;
+
   function parseBkashStructured(structuredRows) {
     if (!Array.isArray(structuredRows) || !structuredRows.length) return null;
     const rows = [];
     let overviewOut = null, overviewIn = null;
-    let colMinX = 330, outStart = 340, outEnd = 405, inEnd = 465, chgEnd = 515;
+    let colMinX = 330, outStart = 340, outEnd = 405, inEnd = 465, chgEnd = 515, sawHeader = false;
 
     for (let i = 0; i < structuredRows.length; i++) {
       const r = structuredRows[i];
@@ -459,6 +489,7 @@
         const pChg = r.parts.find((p) => /Charge/i.test(p.s));
         const pBal = r.parts.find((p) => /Balance/i.test(p.s));
         if (pOut && pIn && pBal) {
+          sawHeader = true;
           outStart = Math.max(250, pOut.x - 18);
           colMinX = outStart - 10;
           outEnd = (pOut.x + pIn.x) / 2 + 6;
@@ -471,10 +502,22 @@
       const mIn = /^Total In:\s*([\d,]+\.\d{2})/i.exec(txt);
       if (mIn) overviewIn = parseAmount(mIn[1]);
 
-      const dtPart = r.parts.find((p) => p.x < 75 && /^\d{2}-[A-Za-z]{3}-\d{2,4}\b/.test(p.s.trim()));
+      // slash / ISO dates are accepted only when the bKash column header (Cash Out | Cash In | Balance) was really seen;
+      // otherwise only the classic "05-Aug-26" form is trusted (a bank/other layout must fall back to the line parser)
+      const dtPart = r.parts.find((p) => p.x < 95 && (sawHeader ? BKASH_ROW_DATE_RE : BKASH_STRICT_DATE_RE).test(p.s.trim()));
       if (!dtPart) continue;
       const f = findDate(dtPart.s.trim());
       if (!f) continue;
+
+      const nextRow = i + 1 < structuredRows.length ? structuredRows[i + 1] : null;
+      const nextHasDate = nextRow && nextRow.parts.some((p) => p.x < 95 && BKASH_ROW_DATE_RE.test(p.s.trim()));
+      const nextTxt = nextRow && !nextHasDate ? (nextRow.text || "") : "";
+      const detailsCur = r.parts.filter((p) => p.x >= 170 && p.x < colMinX).map((p) => p.s.trim()).join(" ");
+      const detailsNext = nextRow && !nextHasDate
+        ? nextRow.parts.filter((p) => p.x >= 170 && p.x < colMinX).map((p) => p.s.trim()).join(" ")
+        : "";
+      const ts = f.ts || parseTimestamp(f.date, `${txt} ${nextTxt}`);
+      const trxId = extractTrxId(`${detailsCur} ${detailsNext}`, true);
 
       let outAmt = 0, inAmt = 0, charge = 0, balance = null;
       for (const p of r.parts) {
@@ -489,6 +532,8 @@
       if (outAmt === 0 && inAmt === 0) continue;
       rows.push({
         date: f.date,
+        ts,
+        trxId,
         in: inAmt,
         out: outAmt,
         charge,
@@ -510,6 +555,7 @@
   function parseLine(line) {
     const f = findDate(line);
     if (!f) return null;
+    const trxId = extractTrxId(line);
     const rest = f.rest
       .replace(/TRX\s*ID:\s*[A-Z0-9]+/gi, " ")
       .replace(/\b[A-Za-z0-9]{8,}\b/g, " ")
@@ -517,7 +563,7 @@
       .replace(/\b(?:88)?0?1\d{9,10}\b/g, " ");
     const amounts = lineAmounts(rest);
     if (!amounts.length) return null;
-    return { date: f.date, amounts, text: line };
+    return { date: f.date, ts: f.ts, trxId, amounts, text: line };
   }
 
   const BANK_SKIP_ROW_RE = /(?:b\s*\/\s*f\s*balance|brought\s*forward|opening\s*balance|closing\s*balance|total\s*withdraw|total\s*deposit|total\s*debit|total\s*credit)/i;
@@ -568,6 +614,8 @@
       if (drAmt === 0 && crAmt === 0) continue;
       rows.push({
         date: f.date,
+        ts: f.ts,
+        trxId: null,
         in: crAmt,
         out: drAmt,
         charge: 0,
@@ -639,6 +687,8 @@
       }
       rows.push({
         date: f.date,
+        ts: f.ts,
+        trxId: null,
         in: crAmt,
         out: drAmt,
         charge: 0,
@@ -649,45 +699,74 @@
     return { rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false };
   }
 
-  /* ---- Nagad "Statement of Account" ----
-     Row:  Sl.  DD-Mon-YYYY hh:mm:ss AM/PM  TxnID  Txn Type  [Txn with: 01XXXXXXXXX | SYSTEM]  CREDIT|DEBIT  Amount  Balance
-     * direction is written explicitly (CREDIT = in, DEBIT = out) - never guessed, never read from the phone column
-     * the service fee is its OWN row ("...-SERVICE_FEE", SYSTEM, DEBIT) sharing the Txn ID of the main row
-       -> shown in the table but it is not a customer transaction, so it must not be added to the in/out totals
-     * the last page ends with "Card Balance" which equals the balance of the last row */
-  const NAGAD_ROW_RE = /^(?:(\d{1,5})\s+)?(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)\s+([A-Za-z0-9]{6,14})\s+(.+?)\s+(CREDIT|DEBIT)\s+(-?[\d,]+(?:\.\d{1,2})?)\s+(-?[\d,]+(?:\.\d{1,2})?)$/i;
+
+  /* ------------------------------------------------------------ Nagad "Statement of Account" parser
+     Nagad rows look like:  Sl.  DD-Mon-YYYY hh:mm:ss AM  TxnID  Txn Type  Txn with  DEBIT|CREDIT  Amount  Balance
+     - Direction comes ONLY from the Dr/Cr word (CREDIT = in, DEBIT = out). Phone numbers / Txn IDs are never read as money.
+     - "…SERVICE_FEE" rows (SYSTEM, DEBIT) are Nagad's own charge, not a customer transaction: they are NOT counted in the
+       monthly total, they are attached as "charge" to the next real row so the running-balance check still works.
+     - Every other Dr/Cr row is counted (Cash In/Out, P2P, Payment, Recharge, Reward ...) as per the SOP "Debit + Credit" rule. */
+  const NAGAD_ROW_RE = /^\s*(\d{1,5})\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)\s+([A-Za-z0-9]{5,20})\s+(.+?)\s+(\S+)\s+(DEBIT|CREDIT)\s+([\d,]+\.\d{1,2})\s+(-?[\d,]+\.\d{1,2})\s*$/i;
+  const NAGAD_FEE_RE = /SERVICE[_\s-]*FEE|\bCHARGE\b|\bFEE\b|\bVAT\b/i;
   function parseNagadRows(lines) {
-    const rows = [];
-    let closingBalance = null;
+    const rows = [], skipped = [], serials = [];
+    let pendingFee = 0, rowLike = 0, generatedAt = null, closingBalance = null, lastBalance = null;
     for (const raw of lines || []) {
       const line = toAscii(raw).replace(/\s+/g, " ").trim();
-      const cb = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
-      if (cb) closingBalance = parseAmount(cb[1]);
+      const g = /Statement Generation Date\s*:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)/i.exec(line);
+      if (g) {
+        const gd = findDate(g[1]);
+        const t = gd ? parseTimestamp(gd.date, g[2]) : null;
+        if (t !== null) generatedAt = t - 6 * 3600 * 1000;   // printed in Bangladesh time (UTC+6) -> real UTC instant
+      }
+      const cbm = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
+      if (cbm) closingBalance = parseAmount(cbm[1]);
+      if (/\b(DEBIT|CREDIT)\b/i.test(line) && /\b\d{1,2}-[A-Za-z]{3}-\d{4}\b/.test(line)) rowLike++;
       const m = NAGAD_ROW_RE.exec(line);
-      if (!m) continue;
-      const f = findDate(m[2]);
-      const amount = parseAmount(m[7]), balance = parseAmount(m[8]);
-      if (!f || amount === null || balance === null) continue;
-      let type = m[5].trim(), party = "";
-      const w = /\s+(SYSTEM|\d{10,13})$/i.exec(type);
-      if (w) { party = w[1]; type = type.slice(0, w.index).trim(); }
-      const dir = /^CREDIT$/i.test(m[6]) ? "in" : "out";
+      if (!m) {
+        // a dated line that is not a normal row -> tell the reviewer instead of silently dropping it
+        if (/^\d{1,5}\s+\d{1,2}-[A-Za-z]{3}-\d{4}\b/.test(line)) skipped.push(line);
+        continue;
+      }
+      const d = findDate(m[2]);
+      if (!d) { skipped.push(line); continue; }
+      serials.push(+m[1]);
+      const type = m[5], amount = parseAmount(m[8]), balance = parseAmount(m[9]);
+      if (amount === null) { skipped.push(line); continue; }
+      if (balance !== null) lastBalance = balance;
+      const isCredit = /^CREDIT$/i.test(m[7]);
+      if (NAGAD_FEE_RE.test(type) && !isCredit) { pendingFee += amount; continue; }
+      const ts = parseTimestamp(d.date, m[3]);
       rows.push({
-        date: f.date,
-        ts: (typeof parseTimestamp === "function" ? parseTimestamp(f.date, m[3]) : null),
-        trxId: m[4],
-        text: line,
-        type,
-        party,
-        in: dir === "in" ? Math.abs(amount) : 0,
-        out: dir === "out" ? Math.abs(amount) : 0,
-        charge: 0,
-        balance,
-        dir,
-        isFee: /SERVICE[_\s-]*FEE/i.test(type),
+        date: d.date, ts, trxId: m[4], text: line,
+        in: isCredit ? amount : 0, out: isCredit ? 0 : amount,
+        charge: pendingFee ? -pendingFee : 0, balance, dir: isCredit ? "in" : "out",
       });
+      pendingFee = 0;
     }
-    return { rows, closingBalance };
+    if (!rows.length) return null;
+    // "Sl." numbers run 1,2,3 ... without a gap in a genuine statement. A missing number = a row was deleted.
+    const uniq = [...new Set(serials)].sort((a, b) => a - b);
+    const missing = [];
+    for (let i = 1; i < uniq.length; i++) for (let n = uniq[i - 1] + 1; n < uniq[i] && missing.length < 20; n++) missing.push(n);
+    if (uniq.length && uniq[0] > 1) for (let n = 1; n < uniq[0] && missing.length < 20; n++) missing.push(n);
+    const reliable = rowLike === serials.length && skipped.length === 0;   // every row-looking line was read -> gaps are real
+    return {
+      rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true,
+      nagad: { serialsSeen: serials.length, missingSerials: missing, duplicateSerials: serials.length - uniq.length, reliable, generatedAt, closingBalance, lastBalance },
+    };
+  }
+  /* PDF date "D:20261116090652+06'00'" -> real UTC milliseconds (honours the offset; no offset = UTC) */
+  function pdfDateMs(s) {
+    const m = /D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*(Z|[+-]\d{2}'?(?:\d{2})?'?)?/.exec(s || "");
+    if (!m) return null;
+    let ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    const z = m[7];
+    if (z && z !== "Z") {
+      const t = /([+-])(\d{2})'?(\d{2})?/.exec(z);
+      if (t) ms -= (t[1] === "-" ? -1 : 1) * ((+t[2]) * 60 + (+(t[3] || 0))) * 60000;
+    }
+    return ms;
   }
 
   function parseRows(lines, structuredRows, provider) {
@@ -697,8 +776,9 @@
 
     if (provider && provider.id === "nagad") {
       const ng = parseNagadRows(lines);
-      if (ng.rows.length >= 3) return { rows: ng.rows, skipped: [], overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true, closingBalance: ng.closingBalance };
-      // layout not recognised (e.g. OCR text): generic line parser, NOT the bKash column parser
+      if (ng) return ng;
+      // layout not recognised (OCR text / variant): generic line parser below - NEVER the bKash column parser,
+      // it reads the "Txn with" phone numbers as amounts
     } else {
       const bk = parseBkashStructured(structuredRows);
       if (bk) return bk;
@@ -733,7 +813,7 @@
       }
       if (balance !== null) prevBal = balance;
       if (!dir) { skipped.push(r.text); continue; }
-      rows.push({ date: r.date, in: dir === "in" ? amount : 0, out: dir === "out" ? amount : 0, charge, balance, dir });
+      rows.push({ date: r.date, ts: r.ts, trxId: r.trxId, text: r.text, in: dir === "in" ? amount : 0, out: dir === "out" ? amount : 0, charge, balance, dir });
     }
     return { rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false };
   }
@@ -746,7 +826,10 @@
   }
   function monthKey(isoDate) { return isoDate.slice(0, 7); }
   function prevMonths(appIso, n) {
-    let y = +appIso.slice(0, 4), m = +appIso.slice(5, 7);
+    const validAppIso = /^\d{4}-\d{2}-\d{2}$/.test(String(appIso || ""))
+      ? String(appIso)
+      : new Date().toISOString().slice(0, 10);
+    let y = +validAppIso.slice(0, 4), m = +validAppIso.slice(5, 7);
     const out = [];
     for (let i = 0; i < n; i++) {
       m -= 1;
@@ -771,11 +854,13 @@
 
   function sopCheck(rows, appIso, cfg, lines) {
     const c = Object.assign({}, CONFIG, cfg || {});
-    const months = prevMonths(appIso, c.months);
-    const cutoff = addDays(appIso, -c.excludeLastDays);
+    const safeAppIso = /^\d{4}-\d{2}-\d{2}$/.test(String(appIso || ""))
+      ? String(appIso)
+      : new Date().toISOString().slice(0, 10);
+    const months = prevMonths(safeAppIso, c.months);
+    const cutoff = addDays(safeAppIso, -c.excludeLastDays);
     const per = Object.fromEntries(months.map((k) => [k, { month: k, in: 0, out: 0, count: 0 }]));
     for (const r of rows) {
-      if (r.isFee) continue;            // Nagad "...-SERVICE_FEE" rows are charges, not customer transactions
       if (r.date > cutoff) continue;
       const p = per[monthKey(r.date)];
       if (p) { p.in += r.in; p.out += r.out; p.count++; }
@@ -831,6 +916,51 @@
     return { checked, broken };
   }
 
+  function validateTransactionIntegrity(rows, period, isBkash) {
+    const seen = new Set();
+    const duplicates = [];
+    const invalidIds = [];
+    const outOfPeriod = [];
+    let chronoBreaks = 0;
+
+    for (const r of rows) {
+      if (r.trxId) {
+        const id = String(r.trxId).trim();
+        const isNagadFeeRow = !isBkash && /SERVICE[_\s-]*FEE/i.test(r.text || "");
+        if (!isNagadFeeRow) {
+          if (seen.has(id)) duplicates.push(id);
+          else seen.add(id);
+        }
+
+        if (isBkash && !/^[A-Z0-9]{10}$/.test(id)) {
+          invalidIds.push(id);
+        }
+      }
+      if (period && period.start && period.end && r.date) {
+        if (r.date < period.start || r.date > period.end) {
+          outOfPeriod.push(r.date);
+        }
+      }
+    }
+
+    const withTs = rows.filter((r) => typeof r.ts === "number");
+    if (withTs.length >= 3) {
+      const asc = withTs[0].ts <= withTs[withTs.length - 1].ts;
+      const seq = asc ? withTs : withTs.slice().reverse();
+      for (let i = 1; i < seq.length; i++) {
+        if (seq[i].ts < seq[i - 1].ts) chronoBreaks++;
+      }
+    }
+
+    return {
+      totalTrxIds: seen.size,
+      duplicates: [...new Set(duplicates)],
+      invalidIds: [...new Set(invalidIds)],
+      outOfPeriod: [...new Set(outOfPeriod)],
+      chronoBreaks,
+    };
+  }
+
   const EDITORS = /(photoshop|illustrator|canva|ilovepdf|smallpdf|sejda|pdfescape|pdf24|foxit phantom|acrobat|word|libreoffice|writer|wps|nitro|pdfelement|master pdf|pdf-xchange|pdfsam|pdfcandy|sodapdf|online|fake|gimp|inkscape|affinity)/i;
   const GENUINE_HINT = /(bkash|nagad|rocket|dutch|bangla|bank|jasper|itext|openpdf|crystal|ireport|birt|apache fop|wkhtml|reportlab|pdfkit|dompdf|tcpdf|mpdf|fpdf|chrome|skia|prince)/i;
 
@@ -883,7 +1013,7 @@
     return { checked: true, ok: true, warn: null };
   }
 
-  function signals(meta, rows, bal, provider, parsedInfo, lang) {
+  function signals(meta, rows, bal, provider, parsedInfo, lang, integrity) {
     const en = lang === "en";
     const isFull = provider && (provider.id === "bkash" || provider.id === "nagad");
     if (!isFull) {
@@ -926,16 +1056,57 @@
             : `bKash অরিজিনাল Generator মিলেছে (${m.producer} / ${m.creator})।`,
         });
       }
-    } else if (tool) {
+    } else if (tool && !m.isImageAttachment) {
       out.push({ level: "info", text: `PDF generator: "${tool}"` });
-    } else {
+    } else if (!m.isImageAttachment) {
       out.push({ level: "info", text: en ? "No PDF producer metadata found." : "PDF-এ producer তথ্য নেই।" });
+    }
+
+    if (provider.id === "nagad" && parsedInfo && parsedInfo.nagad) {
+      const ng = parsedInfo.nagad;
+      if (ng.missingSerials.length || ng.duplicateSerials) {
+        out.push({
+          level: "warn",
+          tamper: ng.reliable,   // only a hard flag when every row-like line was read; otherwise advisory
+          text: en
+            ? `⚠️ Nagad Sl. numbers are not continuous${ng.missingSerials.length ? ` — missing Sl. ${ng.missingSerials.slice(0, 8).join(", ")}` : ""}${ng.duplicateSerials ? ` — ${ng.duplicateSerials} repeated Sl.` : ""} (a row may have been deleted/added).`
+            : `⚠️ Nagad Sl. নম্বর ধারাবাহিক নয়${ng.missingSerials.length ? ` — নেই: ${ng.missingSerials.slice(0, 8).join(", ")}` : ""}${ng.duplicateSerials ? ` — ${ng.duplicateSerials}টি Sl. repeat` : ""} (কোনো লেনদেন মুছে/যোগ করা হতে পারে)।`,
+        });
+      } else if (ng.serialsSeen > 2) {
+        out.push({ level: "ok", text: en ? `Nagad Sl. numbers are continuous (1–${ng.serialsSeen}).` : `Nagad Sl. নম্বর ১ থেকে ${ng.serialsSeen} পর্যন্ত ধারাবাহিক আছে।` });
+      }
+      if (ng.closingBalance != null && ng.lastBalance != null) {
+        if (Math.abs(ng.lastBalance - ng.closingBalance) > 0.015) {
+          out.push({
+            level: "warn",   // advisory
+            text: en
+              ? `⚠️ Closing "Card Balance" (${ng.closingBalance}) does not match the balance of the last transaction row (${ng.lastBalance}).`
+              : `⚠️ শেষের "Card Balance" (${ng.closingBalance}) আর সর্বশেষ লেনদেনের balance (${ng.lastBalance}) মেলেনি।`,
+          });
+        } else {
+          out.push({ level: "ok", text: en ? "Closing Card Balance matches the last transaction row." : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।" });
+        }
+      }
+      const created = pdfDateMs(m.creationDate);
+      if (ng.generatedAt != null && created != null) {
+        const diffMin = Math.abs(created - ng.generatedAt) / 60000;
+        if (diffMin > 15) {
+          out.push({
+            level: "warn",   // advisory only: never rejects by itself
+            text: en
+              ? `⚠️ "Statement Generation Date" printed in the PDF differs from the PDF creation time by ${Math.round(diffMin)} min — check manually.`
+              : `⚠️ PDF-এ লেখা "Statement Generation Date" ও PDF তৈরির সময়ে ${Math.round(diffMin)} মিনিট ফারাক — হাতে যাচাই করুন।`,
+          });
+        } else {
+          out.push({ level: "ok", text: en ? "Statement Generation Date matches the PDF creation time." : "Statement Generation Date ও PDF তৈরির সময় মিলেছে।" });
+        }
+      }
     }
 
     if (provider.id === "nagad") {
       const nfc = checkNagadFonts(m, en);
       if (nfc.checked) {
-        if (!nfc.ok) out.push({ level: "warn", text: nfc.warn });
+        if (!nfc.ok) out.push({ level: "warn", tamper: true, text: nfc.warn });
         else out.push({
           level: "ok",
           text: en
@@ -948,7 +1119,7 @@
     if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
       const fc = checkBkashFonts(m, en);
       if (fc.checked) {
-        if (!fc.ok) out.push({ level: "warn", text: fc.warn });
+        if (!fc.ok) out.push({ level: "warn", tamper: true, text: fc.warn });
         else out.push({
           level: "ok",
           text: en
@@ -966,6 +1137,7 @@
         if (Math.abs(sumIn - parsedInfo.overviewIn) > 0.05 || !outMatches) {
           out.push({
             level: "warn",
+            tamper: true,
             text: en
               ? "Overview Total In/Out does not match the sum of transaction rows — figures may have been edited."
               : "Overview-এর Total In/Out-এর সাথে লেনদেনের যোগফল মেলেনি — সংখ্যায় edit হয়ে থাকতে পারে।",
@@ -978,6 +1150,51 @@
               : "Overview Total In / Total Out এবং সব লেনদেনের যোগফল হুবহু মিলেছে।",
           });
         }
+      }
+    }
+
+    if (integrity) {
+      if (integrity.duplicates.length > 0) {
+        out.push({
+          level: "warn",
+          text: en
+            ? `⚠️ Duplicate Transaction ID detected (${integrity.duplicates.join(", ")}) — rows may have been copied/edited.`
+            : `⚠️ ডুপ্লিকেট Transaction ID পাওয়া গেছে (${integrity.duplicates.join(", ")}) — লেনদেন কপি/এডিট করা হয়ে থাকতে পারে।`,
+        });
+      } else if (integrity.totalTrxIds > 0) {
+        out.push({
+          level: "ok",
+          text: en
+            ? `All ${integrity.totalTrxIds} Transaction IDs are unique.`
+            : `সবগুলো (${integrity.totalTrxIds}টি) Transaction ID ইউনিক আছে।`,
+        });
+      }
+
+      if (integrity.invalidIds.length > 0) {
+        out.push({
+          level: "warn",
+          text: en
+            ? `⚠️ Invalid bKash TrxID format (${integrity.invalidIds.slice(0, 3).join(", ")}) — genuine IDs must be 10 uppercase alphanumeric characters.`
+            : `⚠️ অস্বাভাবিক bKash TrxID ফরম্যাট (${integrity.invalidIds.slice(0, 3).join(", ")}) — আসল ID ১০ অক্ষরের ক্যাপিটাল লেটার ও সংখ্যা হতে হয়।`,
+        });
+      }
+
+      if (integrity.chronoBreaks > 0) {
+        out.push({
+          level: "warn",
+          text: en
+            ? `⚠️ Chronological order broken in ${integrity.chronoBreaks} place(s) — transaction timestamps are out of sequence.`
+            : `⚠️ লেনদেনের সময়ের ধারাবাহিকতা (Chronological order) ${integrity.chronoBreaks} জায়গায় ভেঙেছে — তারিখ/সময় এডিট হয়ে থাকতে পারে।`,
+        });
+      }
+
+      if (integrity.outOfPeriod.length > 0) {
+        out.push({
+          level: "warn",
+          text: en
+            ? `⚠️ Found ${integrity.outOfPeriod.length} transaction date(s) outside the declared Statement Period (${integrity.outOfPeriod.join(", ")}).`
+            : `⚠️ Statement Period-এর বাইরের তারিখের লেনদেন পাওয়া গেছে (${integrity.outOfPeriod.join(", ")})।`,
+        });
       }
     }
 
@@ -997,27 +1214,6 @@
           ? `PDF has ${m.revisions} save revisions — may have been edited after generation.`
           : `PDF-এ ${m.revisions}টি save-revision আছে — তৈরির পর edit হয়ে থাকতে পারে।`,
       });
-    }
-    if (parsedInfo && parsedInfo.isNagadLayout && parsedInfo.closingBalance !== null && rows && rows.length) {
-      const asc = rows[0].date <= rows[rows.length - 1].date;
-      const last = asc ? rows[rows.length - 1] : rows[0];
-      if (typeof last.balance === "number") {
-        if (Math.abs(last.balance - parsedInfo.closingBalance) > 0.015) {
-          out.push({
-            level: "warn",
-            text: en
-              ? `⚠️ Closing "Card Balance" (${parsedInfo.closingBalance}) does not match the balance of the last transaction row (${last.balance}).`
-              : `⚠️ শেষের "Card Balance" (${parsedInfo.closingBalance}) আর সর্বশেষ লেনদেনের balance (${last.balance}) মেলেনি।`,
-          });
-        } else {
-          out.push({
-            level: "ok",
-            text: en
-              ? "Closing Card Balance matches the last transaction row."
-              : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।",
-          });
-        }
-      }
     }
     if (bal && bal.checked >= 3) {
       if (bal.broken > 0) {
@@ -1043,7 +1239,7 @@
           : "Running balance ৩টির কম হওয়ায় ধারাবাহিক balance যাচাই করা যায়নি।",
       });
     }
-    if (m.textChars !== undefined && m.textChars < 40) {
+    if (!m.isImageAttachment && m.textChars !== undefined && m.textChars < 40) {
       out.push({
         level: "warn",
         text: en
@@ -1055,7 +1251,7 @@
   }
 
   /* ------------------------------------------------------------ holder name & relation check */
-  const NAME_LABEL = /(account\s*name|customer\s*name|name\s*of\s*account|account\s*holder|holder\s*name|name|নাম)\s*[:\-]\s*(.*)$/i;
+  const NAME_LABEL = /(?:^|\b)(?<!bank\s)(?<!branch\s)(?<!father\s)(?<!father's\s)(?<!mother\s)(?<!mother's\s)(?<!company\s)(?<!merchant\s)(?<!agent\s)(account\s*name|customer\s*name|name\s*of\s*account|account\s*holder|holder\s*name|applicant\s*name|name|নাম)\s*[:\-]\s*(.*)$/i;
   function findHolderName(lines) {
     const top = lines.slice(0, 30);
     for (let i = 0; i < top.length; i++) {
@@ -1066,7 +1262,7 @@
         if (!n && i + 1 < top.length) {
           n = toAscii(top[i + 1]).replace(/\s{2,}.*/, "").trim();
         }
-        if (n && n.length >= 3 && !/^(Statement|Account|Customer|Active|Status|Date|Period)/i.test(n)) return n;
+        if (n && n.length >= 3 && !/^(Statement|Account|Customer|Active|Status|Date|Period|Bank|Branch)/i.test(n)) return n;
       }
       if (/^bKash Statement$/i.test(l)) {
         for (let j = i + 1; j <= Math.min(i + 4, top.length - 1); j++) {
@@ -1198,6 +1394,7 @@
     const parsed = parseRows(lines, input.structuredRows, provider);
     const sop = sopCheck(parsed.rows, input.appDate, input.cfg, lines);
     const bal = isFull ? balanceCheck(parsed.rows) : { checked: 0, broken: 0 };
+    const integrity = isFull ? validateTransactionIntegrity(parsed.rows, sop.period, provider.id === "bkash") : null;
     const holder = findHolderName(lines);
     const custPreliminary = isFull && input.customerName && holder ? strictNameMatch(input.customerName, holder) : null;
     const stmtNameMismatch = Boolean(isFull && holder && input.customerName && !(custPreliminary && custPreliminary.ok));
@@ -1231,7 +1428,8 @@
       skipped: parsed.skipped,
       sop,
       balance: bal,
-      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang),
+      integrity,
+      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang, integrity),
     };
   }
 
@@ -1249,6 +1447,8 @@
     parseRows,
     sopCheck,
     balanceCheck,
+    validateTransactionIntegrity,
+    parseNagadRows,
     signals,
     findHolderName,
     evaluateHolder,

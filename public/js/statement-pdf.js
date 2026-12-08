@@ -45,7 +45,16 @@
   }
 
   async function openWithPasswords(lib, bytes, passwords) {
-    const tries = [""].concat(passwords.filter(Boolean));
+    const tries = [""];
+    const seenPw = new Set([""]);
+    passwords.filter(Boolean).forEach((raw) => {
+      const d = String(raw).replace(/\D/g, "");
+      const variants = [String(raw).trim(), d];
+      if (d.startsWith("8801") && d.length === 13) variants.push(d.slice(2), d.slice(3), "+" + d);
+      if (d.startsWith("01") && d.length === 11) variants.push(d.slice(1), "880" + d.slice(1), "+880" + d.slice(1));
+      if (d.startsWith("1") && d.length === 10) variants.push("0" + d, "880" + d);
+      variants.forEach((v) => { if (v && !seenPw.has(v)) { seenPw.add(v); tries.push(v); } });
+    });
     let needed = false;
     for (const pw of tries) {
       try {
@@ -155,6 +164,13 @@
     return { lines, structuredRows, meta, pages: doc.numPages };
   }
 
-  root.TPStmtPdf = { extract, itemsToRows, countRevisions };
+  /* ocr.js calls this name; returns unlockedWith at top level too (used for the OCR fallback getDocument). */
+  async function extractPdfWithPasswords(buffer, passwords) {
+    const r = await extract(buffer, passwords);
+    r.unlockedWith = (r.meta && r.meta.unlockedWith) || "";
+    return r;
+  }
+
+  root.TPStmtPdf = { extract, extractPdfWithPasswords, itemsToRows, countRevisions };
   if (typeof module === "object" && module.exports) module.exports = root.TPStmtPdf;
 })(typeof self !== "undefined" ? self : this);
