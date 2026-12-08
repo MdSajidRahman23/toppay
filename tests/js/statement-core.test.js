@@ -82,3 +82,44 @@ test("analyze end to end + holder name", () => {
   assert.equal(a.provider.id, "bkash");
   assert.equal(a.provider.verified, true); // bKash/Nagad = full authenticity check
 });
+
+/* Nagad "Statement of Account" (synthetic data, same layout as the real PDF):
+   Sl. | Txn Date Time | Txn ID | Txn Type | Txn with | Dr/Cr | Amount | Balance
+   direction is explicit CREDIT/DEBIT, "Txn with" is a PHONE NUMBER (must never be read as an amount),
+   and the service fee is its own "...-SERVICE_FEE" row that must not count as a transaction. */
+const NAGAD_HEAD = [
+  "Statement of Account", "SAMPLE CUSTOMER NAME",
+  "Statement Generation Date  : 16-Nov-2026 03:06:52 PM",
+  "Statement Period  : 2025-11-16 TO 2026-11-16", "Account No.  : 01700000000", "Account Type  : CUSTOMER",
+  "Sl.  Txn Date Time  Txn ID  Txn Type  Txn with  Dr/Cr  Amount  Balance",
+];
+const NAGAD_ROWS = [
+  "1  05-Oct-2026 10:00:00 AM  74AAAAA1  CASH IN  01700000001  CREDIT  3,000.00  3,050.00",
+  "2  06-Oct-2026 11:00:00 AM  74AAAAA2  CASH OUT-SERVICE_FEE  SYSTEM  DEBIT  19.48  3,030.52",
+  "3  06-Oct-2026 11:00:00 AM  74AAAAA2  CASH OUT  01700000002  DEBIT  1,500.00  1,530.52",
+  "4  07-Oct-2026 12:00:00 PM  74AAAAA3  REWARD DISBURSEMENT (ST-CU)  SYSTEM  CREDIT  5.00  1,535.52",
+  "5  08-Oct-2026 01:00:00 PM  74AAAAA4  NPSB - NAGAD TO BANK  SYSTEM  DEBIT  500.00  1,035.52",
+];
+const NAGAD_FOOT = ["Card Balance  :  1,035.52", "End of Statement"];
+
+test("nagad: explicit Dr/Cr, phone numbers are not amounts, fee rows excluded from totals", () => {
+  const a = T.analyze({ lines: [...NAGAD_HEAD, ...NAGAD_ROWS, ...NAGAD_FOOT], meta: {}, customerName: "Sample Customer Name", appDate: "2026-11-17", lang: "en" });
+  assert.equal(a.provider.id, "nagad");
+  assert.equal(a.rows, 5);
+  const oct = a.sop.months.find((m) => m.month === "2026-10");
+  assert.equal(oct.in, 3005);          // 3000 cash in + 5 reward (system credit, counted like bKash cashback)
+  assert.equal(oct.out, 2000);         // 1500 cash out + 500 to bank; the 19.48 fee row is NOT counted
+  assert.equal(oct.count, 4);          // fee row not counted as a transaction
+  assert.equal(a.balance.broken, 0);   // running balance chain intact
+  if (a.integrity) assert.equal(a.integrity.duplicates.length, 0); // fee row shares the Txn ID of its main row: not a duplicate (newer core only)
+  assert.ok(a.signals.some((x) => x.level === "ok" && /Closing Card Balance matches/.test(x.text)));
+});
+
+test("nagad: edited balance / wrong closing balance is detected", () => {
+  const edited = NAGAD_ROWS.slice();
+  edited[2] = edited[2].replace("1,530.52", "9,530.52");   // balance edited
+  const a = T.analyze({ lines: [...NAGAD_HEAD, ...edited, ...NAGAD_FOOT], meta: {}, customerName: "Sample Customer Name", appDate: "2026-11-17", lang: "en" });
+  assert.ok(a.balance.broken > 0);
+  const b = T.analyze({ lines: [...NAGAD_HEAD, ...NAGAD_ROWS, "Card Balance  :  7,777.00"], meta: {}, customerName: "Sample Customer Name", appDate: "2026-11-17", lang: "en" });
+  assert.ok(b.signals.some((x) => x.level === "warn" && /Card Balance/.test(x.text)));
+});

@@ -695,13 +695,60 @@
     return { rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false };
   }
 
+  /* ---- Nagad "Statement of Account" ----
+     Row:  Sl.  DD-Mon-YYYY hh:mm:ss AM/PM  TxnID  Txn Type  [Txn with: 01XXXXXXXXX | SYSTEM]  CREDIT|DEBIT  Amount  Balance
+     * direction is written explicitly (CREDIT = in, DEBIT = out) - never guessed, never read from the phone column
+     * the service fee is its OWN row ("...-SERVICE_FEE", SYSTEM, DEBIT) sharing the Txn ID of the main row
+       -> shown in the table but it is not a customer transaction, so it must not be added to the in/out totals
+     * the last page ends with "Card Balance" which equals the balance of the last row */
+  const NAGAD_ROW_RE = /^(?:(\d{1,5})\s+)?(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)\s+([A-Za-z0-9]{6,14})\s+(.+?)\s+(CREDIT|DEBIT)\s+(-?[\d,]+(?:\.\d{1,2})?)\s+(-?[\d,]+(?:\.\d{1,2})?)$/i;
+  function parseNagadRows(lines) {
+    const rows = [];
+    let closingBalance = null;
+    for (const raw of lines || []) {
+      const line = toAscii(raw).replace(/\s+/g, " ").trim();
+      const cb = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
+      if (cb) closingBalance = parseAmount(cb[1]);
+      const m = NAGAD_ROW_RE.exec(line);
+      if (!m) continue;
+      const f = findDate(m[2]);
+      const amount = parseAmount(m[7]), balance = parseAmount(m[8]);
+      if (!f || amount === null || balance === null) continue;
+      let type = m[5].trim(), party = "";
+      const w = /\s+(SYSTEM|\d{10,13})$/i.exec(type);
+      if (w) { party = w[1]; type = type.slice(0, w.index).trim(); }
+      const dir = /^CREDIT$/i.test(m[6]) ? "in" : "out";
+      rows.push({
+        date: f.date,
+        ts: parseTimestamp(f.date, m[3]),
+        trxId: m[4],
+        text: line,
+        type,
+        party,
+        in: dir === "in" ? Math.abs(amount) : 0,
+        out: dir === "out" ? Math.abs(amount) : 0,
+        charge: 0,
+        balance,
+        dir,
+        isFee: /SERVICE[_\s-]*FEE/i.test(type),
+      });
+    }
+    return { rows, closingBalance };
+  }
+
   function parseRows(lines, structuredRows, provider) {
     if (provider && !provider.fullCheck) {
       return parseBankRows(lines, structuredRows);
     }
 
-    const bk = parseBkashStructured(structuredRows);
-    if (bk) return bk;
+    if (provider && provider.id === "nagad") {
+      const ng = parseNagadRows(lines);
+      if (ng.rows.length >= 3) return { rows: ng.rows, skipped: [], overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true, closingBalance: ng.closingBalance };
+      // layout not recognised (e.g. OCR text): fall through to the generic line parser, NOT the bKash column parser
+    } else {
+      const bk = parseBkashStructured(structuredRows);
+      if (bk) return bk;
+    }
 
     const raw = lines.map(parseLine).filter(Boolean);
     const rows = [], skipped = [];
@@ -780,6 +827,7 @@
     const cutoff = addDays(safeAppIso, -c.excludeLastDays);
     const per = Object.fromEntries(months.map((k) => [k, { month: k, in: 0, out: 0, count: 0 }]));
     for (const r of rows) {
+      if (r.isFee) continue;            // Nagad "...-SERVICE_FEE" rows are charges, not customer transactions
       if (r.date > cutoff) continue;
       const p = per[monthKey(r.date)];
       if (p) { p.in += r.in; p.out += r.out; p.count++; }
@@ -1092,6 +1140,27 @@
           ? `PDF has ${m.revisions} save revisions — may have been edited after generation.`
           : `PDF-এ ${m.revisions}টি save-revision আছে — তৈরির পর edit হয়ে থাকতে পারে।`,
       });
+    }
+    if (parsedInfo && parsedInfo.isNagadLayout && parsedInfo.closingBalance !== null && rows && rows.length) {
+      const asc = rows[0].date <= rows[rows.length - 1].date;
+      const last = asc ? rows[rows.length - 1] : rows[0];
+      if (typeof last.balance === "number") {
+        if (Math.abs(last.balance - parsedInfo.closingBalance) > 0.015) {
+          out.push({
+            level: "warn",
+            text: en
+              ? `⚠️ Closing "Card Balance" (${parsedInfo.closingBalance}) does not match the balance of the last transaction row (${last.balance}).`
+              : `⚠️ শেষের "Card Balance" (${parsedInfo.closingBalance}) আর সর্বশেষ লেনদেনের balance (${last.balance}) মেলেনি।`,
+          });
+        } else {
+          out.push({
+            level: "ok",
+            text: en
+              ? "Closing Card Balance matches the last transaction row."
+              : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।",
+          });
+        }
+      }
     }
     if (bal && bal.checked >= 3) {
       if (bal.broken > 0) {
