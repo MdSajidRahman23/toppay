@@ -560,13 +560,21 @@
       rel,
       a.provider,
       relationCheck,
+      ui.lang,
+      { nagadHeaderSeen: Boolean(a.nagadHeaderSeen) }
+    );
+    // Nagad: the account number printed on the statement must be the Customer's or the Guarantor's number (compared here, never sent)
+    const accountCheck = window.TPStmt.checkAccountNumber(
+      a.accountNo,
+      { customer: phoneUsable(st.customer_phone) ? st.customer_phone : "", guarantor: phoneUsable(st.guarantor_phone) ? st.guarantor_phone : "" },
       ui.lang
     );
+    a.accountCheck = accountCheck;
     a.relationCheck = relationCheck;
     a.holderCheck = holderCheck;
     st.stmt_name_mismatch = holderCheck.status === "ok_guarantor_fb";
     st.stmt_guarantor_relation = holderCheck.status === "ok_guarantor_fb" ? rel : "";
-    st.stmt_return_tid = holderCheck.returnTid || "";
+    st.stmt_return_tid = (accountCheck && accountCheck.returnTid) || holderCheck.returnTid || "";
   }
 
   function applyStatementAnalysis(st, a, unlockedWith) {
@@ -1241,6 +1249,7 @@
     const fmt = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
     kids.push(h("div", { class: "tp-muted" }, `Provider: ${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " · 🔓 Auto-unlocked" : ""} · ${tr(`কভার: ${a.sop.covered}/৩ মাস`, `Coverage: ${a.sop.covered}/3 mos`)}`));
     kids.push(h("div", { class: a.holderCheck.returnTid ? "tp-err" : "tp-muted" }, a.holderCheck.text));
+    if (a.accountCheck && a.accountCheck.text) kids.push(h("div", { class: a.accountCheck.ok === false ? "tp-err" : "tp-muted" }, a.accountCheck.text));
     if (a.holderCheck.status === "ok_customer") {
       kids.push(h("div", { style: "color:#34d399;font-size:11px;font-weight:700;margin-top:3px" },
         tr("📞 Customer Statement মিলেছে — Guarantor-কে শুধু Missed Call দিলেই হবে।", "📞 Customer Statement Matched — Missed call to Guarantor is enough.")));

@@ -110,6 +110,7 @@
     let images = 0, chars = 0;
     const fontIds = new Set();
     const realFonts = extractRawBaseFonts(bytes);
+    const textOps = []; // per page: how the text is drawn (Td = original generator, Tm = rewritten by an editor)
 
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
@@ -117,9 +118,14 @@
       try {
         const ops = await page.getOperatorList();
         const O = lib.OPS;
+        let bt = 0, td = 0, tm = 0;
         ops.fnArray.forEach((f) => {
           if (f === O.paintImageXObject || f === O.paintInlineImageXObject || f === O.paintJpegXObject) images++;
+          else if (f === O.beginText) bt++;
+          else if (f === O.moveText) td++;
+          else if (f === O.setTextMatrix) tm++;
         });
+        textOps.push({ page: p, bt, td, tm });
       } catch { /* optional */ }
 
       tc.items.forEach((it) => {
@@ -157,6 +163,7 @@
       images,
       fonts: fontIds.size,
       fontNames: [...realFonts],
+      textOps,
       textChars: chars,
       unlockedWith: used || "",
       isEncrypted: Boolean(used),

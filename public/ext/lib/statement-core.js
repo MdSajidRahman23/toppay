@@ -711,6 +711,7 @@
   function parseNagadRows(lines) {
     const rows = [], skipped = [], serials = [];
     let pendingFee = 0, rowLike = 0, generatedAt = null, closingBalance = null, lastBalance = null;
+    const footers = []; let accountNo = "", headerSeen = false;
     for (const raw of lines || []) {
       const line = toAscii(raw).replace(/\s+/g, " ").trim();
       const g = /Statement Generation Date\s*:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[AP]M)/i.exec(line);
@@ -719,6 +720,11 @@
         const t = gd ? parseTimestamp(gd.date, g[2]) : null;
         if (t !== null) generatedAt = t - 6 * 3600 * 1000;   // printed in Bangladesh time (UTC+6) -> real UTC instant
       }
+      const fm = /\bPage\s+(\d+)\s+of\s*(\d*)\s*$/i.exec(line);
+      if (fm) footers.push({ page: +fm[1], total: fm[2] ? +fm[2] : 0 });
+      const an = /^Account No\.?\s*:\s*(\d{10,14})\b/i.exec(line);
+      if (an) accountNo = an[1];
+      if (/^Statement Period\b/i.test(line) || an) headerSeen = true;
       const cbm = /^Card\s+Balance\s*:?\s*(-?[\d,]+\.\d{2})$/i.exec(line);
       if (cbm) closingBalance = parseAmount(cbm[1]);
       if (/\b(DEBIT|CREDIT)\b/i.test(line) && /\b\d{1,2}-[A-Za-z]{3}-\d{4}\b/.test(line)) rowLike++;
@@ -738,7 +744,7 @@
       if (NAGAD_FEE_RE.test(type) && !isCredit) { pendingFee += amount; continue; }
       const ts = parseTimestamp(d.date, m[3]);
       rows.push({
-        date: d.date, ts, trxId: m[4], text: line,
+        date: d.date, ts, trxId: m[4], text: line, sl: +m[1], type, with: m[6],
         in: isCredit ? amount : 0, out: isCredit ? 0 : amount,
         charge: pendingFee ? -pendingFee : 0, balance, dir: isCredit ? "in" : "out",
       });
@@ -753,7 +759,7 @@
     const reliable = rowLike === serials.length && skipped.length === 0;   // every row-looking line was read -> gaps are real
     return {
       rows, skipped, overviewOut: null, overviewIn: null, isBkashLayout: false, isNagadLayout: true,
-      nagad: { serialsSeen: serials.length, missingSerials: missing, duplicateSerials: serials.length - uniq.length, reliable, generatedAt, closingBalance, lastBalance },
+      nagad: { serialsSeen: serials.length, missingSerials: missing, duplicateSerials: serials.length - uniq.length, reliable, generatedAt, closingBalance, lastBalance, footers, accountNo, headerSeen },
     };
   }
   /* PDF date "D:20261116090652+06'00'" -> real UTC milliseconds (honours the offset; no offset = UTC) */
@@ -1087,6 +1093,59 @@
           out.push({ level: "ok", text: en ? "Closing Card Balance matches the last transaction row." : "শেষের Card Balance সর্বশেষ লেনদেনের balance-এর সাথে মিলেছে।" });
         }
       }
+      // Page footer "Page N of M": every page of a genuine statement prints the total; M must equal the real page count
+      if (ng.footers && ng.footers.length) {
+        const pagesN = Number(m.pages) || 0;
+        const bad = ng.footers.filter((f) => !f.total || (pagesN && f.total !== pagesN));
+        if (bad.length) {
+          out.push({
+            level: "warn", tamper: true,
+            text: en
+              ? `⚠️ Page footer is broken on page ${bad.map((f) => f.page).join(", ")} ("Page ${bad[0].page} of ${bad[0].total || ""}") — a genuine Nagad statement prints "Page N of ${pagesN || "M"}" on every page. The page was edited.`
+              : `⚠️ Page ${bad.map((f) => f.page).join(", ")}-এর footer ভাঙা ("Page ${bad[0].page} of ${bad[0].total || ""}") — আসল Nagad statement-এ প্রতি page-এ "Page N of ${pagesN || "M"}" থাকে। Page টি edit করা হয়েছে।`,
+          });
+        } else if (!pagesN || ng.footers.length === pagesN) {
+          out.push({ level: "ok", text: en ? "Page footers are complete (Page N of M)." : "সব page-এর footer ঠিক আছে (Page N of M)।" });
+        }
+      }
+      // "NPSB - MFS TO NAGAD" (money coming in from another MFS): Nagad always prints the account holder's OWN number in "Txn with"
+      if (ng.accountNo && Array.isArray(parsedInfo.rows)) {
+        const own = String(ng.accountNo).slice(-10);
+        const odd = parsedInfo.rows.filter((r) => /NPSB\s*-\s*MFS\s*TO\s*NAGAD/i.test(r.type || "") && String(r.with || "").replace(/\D/g, "").slice(-10) !== own);
+        if (odd.length) {
+          out.push({
+            level: "warn",   // advisory: needs a reviewer's eyes, never rejects by itself
+            text: en
+              ? `⚠️ "NPSB - MFS TO NAGAD" row(s) Sl. ${odd.slice(0, 6).map((r) => r.sl).join(", ")} show another number in "Txn with" — Nagad prints the account holder's own number (${ng.accountNo}) there. Possible edit.`
+              : `⚠️ "NPSB - MFS TO NAGAD" Sl. ${odd.slice(0, 6).map((r) => r.sl).join(", ")}-এর "Txn with"-এ অন্য নম্বর আছে — Nagad এখানে account-holder-এর নিজের নম্বর (${ng.accountNo}) বসায়। Edit-এর সম্ভাবনা।`,
+          });
+        }
+      }
+      // Editor fingerprint: genuine Nagad pages are drawn by one generator (iText: "Td ... Tj" on every page).
+      // A page that was edited in a PDF editor is re-written ("Tm ... TJ") while untouched pages keep the original style.
+      const tops = Array.isArray(m.textOps) ? m.textOps.filter((o) => o.bt >= 20) : [];
+      if (tops.length) {
+        const tdPages = tops.filter((o) => o.td >= 0.8 * o.bt).map((o) => o.page);
+        const tmPages = tops.filter((o) => o.tm >= 0.8 * o.bt).map((o) => o.page);
+        if (tmPages.length && tdPages.length) {
+          out.push({
+            level: "warn",
+            tamper: true,
+            text: en
+              ? `⚠️ Page ${tmPages.join(", ")} was re-written by a PDF editor: its text is drawn differently from page ${tdPages.join(", ")} (untouched Nagad output). The statement has been edited.`
+              : `⚠️ Page ${tmPages.join(", ")} কোনো PDF editor দিয়ে নতুন করে লেখা হয়েছে: এর text আঁকার ধরন page ${tdPages.join(", ")} (আসল Nagad output) থেকে আলাদা। Statement edit করা হয়েছে।`,
+          });
+        } else if (tmPages.length === tops.length) {
+          out.push({
+            level: "warn",
+            text: en
+              ? "⚠️ Every page draws its text the way a PDF editor does (not like Nagad's own generator). Check this statement manually."
+              : "⚠️ প্রতিটি page-এর text PDF editor-এর ধরনে আঁকা (Nagad-এর নিজস্ব generator-এর মতো নয়)। Statement নিজে যাচাই করুন।",
+          });
+        } else {
+          out.push({ level: "ok", text: en ? "Text layer drawn consistently on every page (no editor re-write found)." : "সব page-এর text একই ধরনে আঁকা (editor দিয়ে নতুন করে লেখার চিহ্ন নেই)।" });
+        }
+      }
       const created = pdfDateMs(m.creationDate);
       if (ng.generatedAt != null && created != null) {
         const diffMin = Math.abs(created - ng.generatedAt) / 60000;
@@ -1293,7 +1352,26 @@
     return null;
   }
 
-  function evaluateHolder(holder, customerName, guarantorName, guarantorRelation, provider, relationCheck, lang) {
+  /* Nagad prints the account number in the header. The statement must belong to the Customer's or the Guarantor's number -
+     any other number is not acceptable (stm.29). phones = { customer, guarantor } - compared on this computer only. */
+  function checkAccountNumber(accountNo, phones, lang) {
+    const en = lang === "en";
+    const last10 = (v) => String(v || "").replace(/\D/g, "").slice(-10);
+    const acc = last10(accountNo);
+    const c = last10(phones && phones.customer), g = last10(phones && phones.guarantor);
+    if (!acc || acc.length < 10) return { status: "unknown", ok: null, returnTid: null, text: "" };
+    if (!c && !g) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer/Guarantor phone not available yet — account number not compared." : "Customer/Guarantor-এর ফোন নম্বর পাওয়া যায়নি — account number মেলানো হয়নি।" };
+    if (acc === c) return { status: "customer", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Customer's number.` : `✅ Statement-এর account no. ${accountNo} = Customer-এর নম্বর।` };
+    if (acc === g) return { status: "guarantor", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Guarantor's number.` : `✅ Statement-এর account no. ${accountNo} = Guarantor-এর নম্বর।` };
+    return {
+      status: "other", ok: false, returnTid: "stm.29",
+      text: en
+        ? `❌ RETURN (stm.29): Statement account no. ${accountNo} is neither the Customer's nor the Guarantor's number.`
+        : `❌ RETURN (stm.29): Statement-এর account no. ${accountNo} Customer বা Guarantor কারো নম্বর নয়।`,
+    };
+  }
+
+  function evaluateHolder(holder, customerName, guarantorName, guarantorRelation, provider, relationCheck, lang, opts) {
     const en = lang === "en";
     const isFull = !provider || provider.id === "bkash" || provider.id === "nagad";
     if (!isFull) {
@@ -1311,6 +1389,17 @@
       };
     }
 
+    if (!holder && provider && provider.id === "nagad" && opts && opts.nagadHeaderSeen) {
+      // Nagad statement header was read but it carries no account-holder name -> company rule: ask BP for the app video (stm.19)
+      return {
+        status: "return_name_missing",
+        match: null,
+        returnTid: "stm.19",
+        text: en
+          ? "❌ RETURN (stm.19): The Nagad statement shows no account-holder name — ask BP for the Nagad app video + the e-mail screen recording."
+          : "❌ RETURN (stm.19): Nagad statement-এ account-holder-এর নাম নেই — BP-কে Nagad অ্যাপের ভিডিও + ইমেইল screen-record দিতে বলুন।",
+      };
+    }
     if (!holder) {
       return {
         status: "unknown",
@@ -1413,7 +1502,10 @@
           spouseProof: input.spouseProof,
         })
       : null;
-    const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang);
+    const nagadHeaderSeen = Boolean(parsed.nagad && parsed.nagad.headerSeen);
+    const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang, { nagadHeaderSeen });
+    const accountNo = (parsed.nagad && parsed.nagad.accountNo) || "";
+    const accountCheck = checkAccountNumber(accountNo, input.phones, lang);
     const forbiddenHits = isFull ? scanBkashKeywords(lines) : [];
 
     return {
@@ -1422,6 +1514,9 @@
       holder,
       name: isFull && input.customerName && holder ? strictNameMatch(input.customerName, holder) : null,
       holderCheck,
+      nagadHeaderSeen,
+      accountNo,
+      accountCheck,
       relationCheck,
       forbiddenHits,
       rows: parsed.rows.length,
@@ -1452,6 +1547,7 @@
     signals,
     findHolderName,
     evaluateHolder,
+    checkAccountNumber,
     scanBkashKeywords,
     detectProvider,
     analyze,

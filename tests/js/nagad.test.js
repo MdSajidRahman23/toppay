@@ -113,3 +113,25 @@ test("nagad: a row layout we do not recognise never falls into the bKash column 
   const r = T.parseRows(lines, structured, prov);
   assert.ok(r.rows.every((x) => x.in < 1e6 && x.out < 1e6));
 });
+
+/* Editor fingerprint: genuine Nagad pages are all drawn "Td ... Tj" (iText). A page edited in a PDF editor is
+   re-written ("Tm ... TJ"), so one file ends up with two writing styles. Real case: page 1 re-written, pages 2-3 untouched. */
+const withOps = (textOps) => T.analyze({ lines: build(SPEC), structuredRows: [], meta: { textOps }, appDate: "2026-11-16", customerName: "Sample Customer Name", lang: "en" });
+test("nagad: a page re-written by an editor while other pages are original is a hard tamper flag", () => {
+  const a = withOps([{ page: 1, bt: 344, td: 0, tm: 344 }, { page: 2, bt: 395, td: 395, tm: 0 }, { page: 3, bt: 30, td: 30, tm: 0 }]);
+  const t = a.signals.find((x) => x.tamper && /re-written by a PDF editor/.test(x.text));
+  assert.ok(t && /Page 1 /.test(t.text));
+});
+test("nagad: pages that are all drawn the original way are fine (no editor flag)", () => {
+  const a = withOps([{ page: 1, bt: 327, td: 327, tm: 0 }, { page: 2, bt: 396, td: 396, tm: 0 }, { page: 3, bt: 287, td: 287, tm: 1 }]);
+  assert.ok(!a.signals.some((x) => x.tamper && /PDF editor/.test(x.text)));
+  assert.ok(a.signals.some((x) => x.level === "ok" && /drawn consistently/.test(x.text)));
+});
+test("nagad: every page drawn the editor way is only a warning (could be a new generator), not a reject", () => {
+  const a = withOps([{ page: 1, bt: 300, td: 0, tm: 300 }, { page: 2, bt: 300, td: 0, tm: 300 }]);
+  assert.ok(a.signals.some((x) => x.level === "warn" && !x.tamper && /PDF editor/.test(x.text)));
+});
+test("nagad: tiny pages (under 20 text blocks) are ignored by the editor check", () => {
+  const a = withOps([{ page: 1, bt: 300, td: 300, tm: 0 }, { page: 2, bt: 5, td: 0, tm: 5 }]);
+  assert.ok(!a.signals.some((x) => x.tamper && /PDF editor/.test(x.text)));
+});
