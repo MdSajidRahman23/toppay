@@ -26,11 +26,11 @@ DAYS = {0: "সোম", 1: "মঙ্গল", 2: "বুধ", 3: "বৃহস�
 # type: int | float | bool | multi.   min/max = allowed range.   {key, group, label, type, default, min, max, unit, help}
 SPEC = [
     # --- Age
-    {"key": "customer_age_min", "group": "বয়স", "label": "Customer-এর ন্যূনতম বয়স", "type": "int", "default": 19, "min": 10, "max": 100, "unit": "বছর"},
-    {"key": "customer_age_max", "group": "বয়স", "label": "Customer-এর সর্বোচ্চ বয়স", "type": "int", "default": 62, "min": 10, "max": 100, "unit": "বছর"},
-    {"key": "guarantor_age_min", "group": "বয়স", "label": "Guarantor-এর ন্যূনতম বয়স", "type": "int", "default": 21, "min": 10, "max": 100, "unit": "বছর"},
-    {"key": "guarantor_age_max", "group": "বয়স", "label": "Guarantor-এর সর্বোচ্চ বয়স", "type": "int", "default": 62, "min": 10, "max": 100, "unit": "বছর"},
-    {"key": "age_tolerance_years", "group": "বয়স", "label": "বয়সের margin (দশমিক বছর, ০.৫ = ৬ মাস)", "type": "float", "default": 1.0, "min": 0, "max": 2, "unit": "বছর",
+    {"key": "customer_age_min", "group": "বয়স", "label": "Customer-এর ন্যূনতম বয়স", "type": "int", "default": 18, "min": 10, "max": 100, "unit": "বছর"},
+    {"key": "customer_age_max", "group": "বয়স", "label": "Customer-এর সর্বোচ্চ বয়স", "type": "int", "default": 65, "min": 10, "max": 100, "unit": "বছর"},
+    {"key": "guarantor_age_min", "group": "বয়স", "label": "Guarantor-এর ন্যূনতম বয়স", "type": "int", "default": 18, "min": 10, "max": 100, "unit": "বছর"},
+    {"key": "guarantor_age_max", "group": "বয়স", "label": "Guarantor-এর সর্বোচ্চ বয়স", "type": "int", "default": 65, "min": 10, "max": 100, "unit": "বছর"},
+    {"key": "age_tolerance_years", "group": "বয়স", "label": "বয়সের margin (দশমিক বছর, ০.৫ = ৬ মাস)", "type": "float", "default": 0.5, "min": 0, "max": 2, "unit": "বছর",
      "help": "Internal: সীমার এত কাছে থাকলে গ্রহণ করা হয়, BP-কে বলা হয় না।"},
     # --- Statement / money
     {"key": "statement_months", "group": "Statement ও লেনদেন", "label": "কত মাসের statement লাগবে", "type": "int", "default": 3, "min": 1, "max": 12, "unit": "মাস"},
@@ -46,6 +46,10 @@ SPEC = [
     {"key": "high_mrp_tx3", "group": "MRP", "label": "বেশি MRP: ৩ মাসের মোট লেনদেন (in+out যোগ)", "type": "int", "default": 15000, "min": 0, "max": 10000000, "unit": "৳"},
     {"key": "tx3_exempt", "group": "MRP", "label": "৩ মাসের মোট এর বেশি হলে Job ID / Trade license ছাড়", "type": "int", "default": 30000, "min": 0, "max": 10000000, "unit": "৳"},
     {"key": "dp_exempt_pct", "group": "MRP", "label": "Down payment ছাড় (%)", "type": "int", "default": 40, "min": 0, "max": 100, "unit": "%"},
+    {"key": "dp_no_stmt_pct", "group": "MRP", "label": "Statement লাগবে না: Down payment ≥ এত % (MRP বেশি-MRP-এর নিচে)", "type": "int", "default": 40, "min": 0, "max": 100, "unit": "%",
+     "help": "SOP (10 Dec): MRP 50,000-এর নিচে 40/50/60% down payment হলে statement লাগে না।"},
+    {"key": "dp_no_stmt_pct_high", "group": "MRP", "label": "Statement লাগবে না: Down payment ≥ এত % (MRP বেশি-MRP বা তার ওপরে)", "type": "int", "default": 50, "min": 0, "max": 100, "unit": "%",
+     "help": "SOP (10 Dec): MRP 50,000+ হলে শুধু 50% ও 60% down payment-এ statement লাগে না।"},
     {"key": "dp40_short_guarantor_call", "group": "MRP", "label": "ছাড়ের down payment হলে guarantor call ছোট (internal note)", "type": "bool", "default": True},
     {"key": "salary_exempt", "group": "MRP", "label": "Salary slip-এর বেতন ছাড় (মাসে)", "type": "int", "default": 25000, "min": 0, "max": 10000000, "unit": "৳"},
     {"key": "rental_income_min", "group": "MRP", "label": "House owner-এর ন্যূনতম ভাড়ার আয় (মাসে)", "type": "int", "default": 25000, "min": 0, "max": 10000000, "unit": "৳"},

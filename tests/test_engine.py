@@ -64,20 +64,49 @@ def test_statement_must_cover_three_months(months, returned):
 
 
 # ---------------------------------------------------------------- ages
-@pytest.mark.parametrize("age,expect", [(30, None), (18.1, None), (17.6, "customer_age"), (62.9, None), (63.1, "customer_age")])
+@pytest.mark.parametrize("age,expect", [(30, None), (18.1, None), (17.6, "customer_age"), (17, "customer_age"), (64.9, None)])
 def test_customer_age(age, expect):
     r = ev(customer_age=age)
     assert (expect in keys(r, "reject")) if expect else ("customer_age" not in keys(r))
 
 
+def test_customer_age_under_18_never_passes_by_margin():
+    # NID is issued from 18: the small age margin must not let a 17.5-year-old through
+    assert "customer_age" in keys(ev(customer_age=17.5), "reject")
+
+
 def test_customer_age_reject_has_params_and_english_template():
-    r = ev(customer_age=70)
+    r = ev(customer_age=15)
     x = [a for a in r["reasons"] if a["key"] == "customer_age"][0]
-    assert x["kind"] == "reject" and x["tid"] == "rej.31" and x["params"]["range"] == "19-62"
+    assert x["kind"] == "reject" and x["tid"] == "rej.31" and x["params"]["range"] == "18-65"
     assert r["status"] == STATUS_REJECTED
 
 
-@pytest.mark.parametrize("age,tid", [(65, "gua.02"), (19, "gua.04")])
+def test_customer_age_above_65_asks_team_leader_not_reject():
+    # SOP 10 Dec / owner: above 65 -> ask the team leader; internal only (BP is not told)
+    r = ev(customer_age=70)
+    x = [a for a in r["reasons"] if a["key"] == "customer_age_high"][0]
+    assert x["kind"] == "action" and x["tid"] is None and "team leader" in x["why"]
+    assert "customer_age" not in keys(r, "reject")
+    assert r["status"] != STATUS_REJECTED
+
+
+def test_customer_65_to_65_5_still_asks_team_leader():
+    # 6-month margin: not rejected, but never silent - the TL must OK it
+    for age in (65.3, 70):
+        r = ev(customer_age=age)
+        assert "customer_age_high" in keys(r, "action") and r["status"] != STATUS_REJECTED
+    assert "customer_age_high" in [x["key"] for x in ev(customer_age=65.3)["reasons"]]
+
+
+def test_notes_customer_statement_needs_no_guarantor_nid():
+    r = ev(name_mismatch=False, tx_1_month=3000)
+    assert any("guarantor NID is not needed" in n for n in r["notes"])
+    r = ev(name_mismatch=True, guarantor_relation="mother", tx_1_month=3000)
+    assert any("must give NID" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("age,tid", [(67, "gua.02"), (17, "gua.04")])
 def test_guarantor_age_return(age, tid):
     r = ev(guarantor_age=age)
     x = [a for a in r["reasons"] if a["key"] == "guarantor_age"][0]
@@ -86,9 +115,30 @@ def test_guarantor_age_return(age, tid):
 
 
 def test_guarantor_age_margin_accepted():
-    # internal policy (1 Dec): guarantor 20-63 is accepted silently (BP-facing SOP range stays 21-62)
-    assert "guarantor_age" not in keys(ev(guarantor_age=20.2))
-    assert "guarantor_age" not in keys(ev(guarantor_age=62.9))
+    assert "guarantor_age" not in keys(ev(guarantor_age=65.4))
+    assert "guarantor_age" in keys(ev(guarantor_age=65.6), "return")
+    assert "guarantor_age" not in keys(ev(guarantor_age=18.0))
+    assert "guarantor_age" in keys(ev(guarantor_age=17.5), "return")
+
+
+# ---------------------------------------------------------------- SOP 10 Dec: down payment = no statement
+def test_statement_waived_mrp_below_50k_dp40():
+    r = ev(mrp=30000, down_payment_pct=40, profession="job_holder")
+    assert "tx_1_month" not in [m[0] for m in r.get("missing", [])] and r["status"] == STATUS_APPROVED
+
+
+def test_statement_needed_mrp_below_50k_dp20():
+    r = ev(mrp=30000, down_payment_pct=20, profession="job_holder", tx_1_month=1000)
+    assert "tx_month" in keys(r, "return")
+    r = ev(mrp=30000, down_payment_pct=40, profession="job_holder", tx_1_month=1000)
+    assert "tx_month" not in keys(r)
+
+
+def test_statement_waived_high_mrp_needs_dp50():
+    r40 = ev(mrp=60000, down_payment_pct=40, profession="job_holder", tx_3_month=100)
+    assert "tx3_15k" in keys(r40)
+    r50 = ev(mrp=60000, down_payment_pct=50, profession="job_holder")
+    assert "tx3_15k" not in keys(r50) and r50["status"] == STATUS_APPROVED
 
 
 # ---------------------------------------------------------------- engine returns ids, never text

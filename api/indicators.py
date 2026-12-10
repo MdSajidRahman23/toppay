@@ -43,7 +43,7 @@ NEW = {
 INDICATORS = {
     "return": [
         ("Statement Issue", [
-            (1, "Insufficient transaction", "stm.24"),
+            (1, "Insufficient transaction", "stm.04"),
             (2, "Mini/summary statement is provided", "stm.09"),
             (3, "Statement is not password protected", "stm.20"),
             (4, "Statement doesn't open", "stm.10"),
@@ -58,7 +58,7 @@ INDICATORS = {
             (4, "Guarantor unreachable", "con.09"),
             (5, "Guarantor NID unclear & missing side", "nid.16"),
             (7, "Guarantor not willing to take responsibility", "gua.08"),
-            (8, "Guarantor Underage", "gua.03"),
+            (8, "Guarantor Underage", "gua.04"),
         ]),
         ("NID Issue", [
             (1, "NID not original", "nid.02"),

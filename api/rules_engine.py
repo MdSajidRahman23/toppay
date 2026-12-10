@@ -1,5 +1,5 @@
 """
-TopPay Services Ltd. - deterministic policy engine (effective 8 November).
+TopPay Services Ltd. - deterministic policy engine (SOP effective 10 December).
 Pure Python, no external dependencies. All thresholds live in CONFIG so the policy can be changed in one place.
 
 The engine NEVER contains message text. Every reason is a dict
@@ -19,8 +19,8 @@ import policy
 
 # ----------------------------------------------------------------- CONFIG
 DEFAULT_CONFIG = {
-    "customer_age": (19, 62),
-    "guarantor_age": (21, 62),
+    "customer_age": (18, 65),     # SOP effective 10 Dec: 18-65 for both
+    "guarantor_age": (18, 65),
     # SOP: in the last 3 months at least ONE month needs a cash-in OR a cash-out of 2,000+ (each direction on its own,
     # NOT cash-in + cash-out added together). 6,000+ in one month (same way) = fast-track guarantor call.
     "min_month_tx": 2000,
@@ -29,6 +29,8 @@ DEFAULT_CONFIG = {
     "high_mrp_tx3": 15000,       # 3-month total (cash-in + cash-out added together) for MRP >= 50,000
     "tx3_exempt": 30000,
     "dp_exempt_pct": 40,
+    "dp_no_stmt_pct": 40,         # MRP below high_mrp: this down payment (or more) = no statement needed
+    "dp_no_stmt_pct_high": 50,    # MRP >= high_mrp: only this down payment (or more) = no statement needed
     "salary_exempt": 25000,
     "rental_income_min": 25000,
     # Business hours (24h) from the Issue Template: 9 AM - 5 PM. Bangladesh weekend = Fri, Sat.
@@ -36,13 +38,14 @@ DEFAULT_CONFIG = {
     "weekend_days": (4, 5),  # Monday=0 ... Friday=4, Saturday=5
     # Fairness margins: age is judged in decimal years (26.6 = 26y 7m) with a 6-month margin either side;
     # money thresholds get a small BDT margin (not MRP - that is a price, 49,999 stays below 50,000).
-    "age_tolerance_years": 1.0,   # internal policy (1 Dec): customer 18-63 / guarantor 20-63 are accepted silently; BP-facing SOP text stays 19-62 / 21-62
+    "age_tolerance_years": 0.5,   # small internal margin (1 year); never lets anyone below 18 through (LEGAL_MIN_AGE)
     "money_tolerance": 60,
     "statement_months": 3,
     # MRP below 50,000 with down payment >= 40%: guarantor call can be short (internal note only).
     "dp40_short_guarantor_call": True,
 }
 
+LEGAL_MIN_AGE = 18   # NID is issued from 18: the small age margin never lets anyone below 18 through
 CONFIG = DEFAULT_CONFIG   # kept for old imports/tests; the engine itself reads C() = the live (admin-editable) policy
 
 
@@ -155,6 +158,16 @@ def _exempt_known(d):
     )
 
 
+def _stmt_waived(d) -> bool:
+    """SOP 10 Dec: no statement needed when the down payment is big enough.
+    MRP below 50,000: 40/50/60% -> no statement.   MRP 50,000 and above: only 50/60% -> no statement."""
+    mrp, dp = _num(d.get("mrp")), _num(d.get("down_payment_pct"))
+    if mrp is None or dp is None:
+        return False
+    need = C()["dp_no_stmt_pct_high"] if mrp >= C()["high_mrp"] else C()["dp_no_stmt_pct"]
+    return dp >= need
+
+
 def _dp_relax(d) -> bool:
     """MRP < 50,000 and down payment >= 40%: no need to ask the guarantor many questions (internal)."""
     mrp, dp = _num(d.get("mrp")), _num(d.get("down_payment_pct"))
@@ -197,7 +210,8 @@ def find_missing(d: dict) -> list[tuple[str, str]]:
     if prof == "unemployed" and d.get("guarantor_profession") is None:
         q.append(("guarantor_profession", "Customer beker - guarantor-er peshha ki? (peshha thakte hobe)"))
     is_high_mrp = mrp is not None and mrp >= C()["high_mrp"]
-    if best is None and not is_high_mrp:
+    waived = _stmt_waived(d)
+    if best is None and not is_high_mrp and not waived:
         q.append(("tx_1_month", "Shobcheye bhalo 1 mash-er bKash/Nagad/bank transaction koto? (Debit + Credit / cash-in + cash-out miliye)"))
     if d.get("name_mismatch") is True and d.get("guarantor_relation") is None:
         q.append(("guarantor_relation", "Name mismatch ache - guarantor customer-er ke hoy? (father/mother/brother/sister/spouse/onno)"))
@@ -206,7 +220,7 @@ def find_missing(d: dict) -> list[tuple[str, str]]:
 
     if mrp is not None and mrp >= C()["high_mrp"] and prof:
         dp = _num(d.get("down_payment_pct"))
-        if prof in ("job_holder", "student", "businessman") and tx3 is None:
+        if prof in ("job_holder", "student", "businessman") and tx3 is None and not waived:
             q.append(("tx_3_month", f"MRP {C()['high_mrp']:,}+; 3 mash-er total transaction (cash-in + cash-out jog kore) koto?"))
         if prof in ("rider", "house_owner") and dp is None:
             if not (prof == "house_owner" and _ge(_num(d.get("rental_income")) or 0, C()["rental_income_min"])):
@@ -269,7 +283,16 @@ def evaluate_application(data: dict) -> dict:
     if cage is not None:
         if lo <= cage <= hi:
             ok.append(f"Customer age {_fmt_age(cage)} is within {lo}-{hi}.")
-        elif lo - tol <= cage <= hi + tol:
+        elif cage > hi:
+            # owner's instruction (10 Dec): above the upper limit is not an automatic reject - always ask the team leader (internal only, BP is not told).
+            # Up to the age margin (6 months) the TL can accept; beyond it the TL decides (normally not served).
+            if cage <= hi + tol:
+                R(_r("action", "customer_age_high",
+                     f"Customer age {_fmt_age(cage)} is above {hi} but within the {tol * 12:.0f}-month margin. Ask the team leader (TL) - accept only with TL's OK."))
+            else:
+                R(_r("action", "customer_age_high",
+                     f"Customer age {_fmt_age(cage)} is above {hi} (more than the {tol * 12:.0f}-month margin). Do not decide alone - ask the team leader (TL)."))
+        elif max(lo - tol, LEGAL_MIN_AGE) <= cage:
             ok.append(f"Customer age {_fmt_age(cage)} accepted (within the {tol * 12:.0f}-month margin of {lo}-{hi}).")
             notes.append(f"Customer age {_fmt_age(cage)} is outside {lo}-{hi} by less than {tol * 12:.0f} months - accepted.")
         else:
@@ -281,7 +304,7 @@ def evaluate_application(data: dict) -> dict:
     if gage is not None:
         if lo <= gage <= hi:
             ok.append(f"Guarantor age {_fmt_age(gage)} is within {lo}-{hi}.")
-        elif lo - tol <= gage <= hi + tol:
+        elif max(lo - tol, LEGAL_MIN_AGE) <= gage <= hi + tol:
             ok.append(f"Guarantor age {_fmt_age(gage)} accepted (within the {tol * 12:.0f}-month margin of {lo}-{hi}).")
             notes.append(f"Guarantor age {_fmt_age(gage)} is outside {lo}-{hi} by less than {tol * 12:.0f} months - accepted.")
         elif gage > hi:
@@ -292,7 +315,10 @@ def evaluate_application(data: dict) -> dict:
     # ---- 1c. Statement: 3 months covered, one month with cash-in OR cash-out >= 2,000
     months = _num(d["stmt_months_covered"])
     need_m = C()["statement_months"]
-    if months is not None:
+    waived = _stmt_waived(d)
+    if waived:
+        ok.append(f"Statement not needed: down payment {dp:.0f}% is enough (MRP {'below' if mrp < C()['high_mrp'] else 'at or above'} {C()['high_mrp']:,}).")
+    if months is not None and not waived:
         if months < need_m:
             R(_r("return", "stmt_not_3_months", f"The statement covers only {months:.0f} of the last {need_m} months.",
                  TID["stmt_not_3_months"]))
@@ -301,7 +327,7 @@ def evaluate_application(data: dict) -> dict:
     best = _best_month(d)
     is_high_mrp = mrp is not None and mrp >= C()["high_mrp"]
     if best is not None:
-        if not is_high_mrp:
+        if not is_high_mrp and not waived:
             if _ge(best, C()["min_month_tx"]):
                 ok.append(f"At least one month has combined Debit + Credit (cash-in + cash-out) of BDT {C()['min_month_tx']:,} or more (best month {best:,.0f}).")
             else:
@@ -313,6 +339,7 @@ def evaluate_application(data: dict) -> dict:
             fast_track = True
     if d.get("name_mismatch") is False and (best is not None or _num(d.get("tx_3_month")) is not None):
         notes.insert(0, "Customer Statement verified: Guarantor-কে শুধু Missed Call দিলেই হবে (missed call to guarantor is enough).")
+        notes.insert(1, "Statement is in the customer's own name: guarantor NID is not needed (only a reachable guarantor number).")
     notes.append(f"Statement must cover the last {C()['statement_months']} months; the last {C()['exclude_last_days']} days before application "
                  f"are not counted. Cash-in + Cash-out (Debit + Credit) combined is counted for the {C()['min_month_tx']:,} / {C()['fast_track_tx']:,} / 15k / 30k rules.")
 
@@ -388,9 +415,11 @@ def evaluate_application(data: dict) -> dict:
         rel = d["guarantor_relation"]
         if rel in C()["first_blood"]:
             ok.append(f"Name mismatch is acceptable: guarantor is first-blood relative ({rel}).")
+            notes.append(f"Statement is in the {rel}'s name: that person (the guarantor) must give NID + a reachable number.")
         elif rel == "spouse":
             if d["spouse_proof"] in ("marriage_certificate", "child_nid", "qr_birth_certificate"):
                 ok.append("Name mismatch is acceptable: spouse with valid proof.")
+                notes.append("Statement is in the spouse's name: the spouse (the guarantor) must give NID + a reachable number.")
             else:
                 R(_r("return", "spouse_proof", "Spouse statement needs a marriage certificate OR the children's NID / QR birth certificate.",
                      TID["spouse_proof"]))
@@ -430,7 +459,7 @@ def _high_mrp(d, prof, tx3, dp, ok, reasons, notes):
     R = reasons.append
 
     if prof in ("job_holder", "student"):
-        if tx3 is not None:
+        if tx3 is not None and not _stmt_waived(d):   # 50%+ down payment = no statement, so no 3-month check
             if _ge(tx3, CFG["high_mrp_tx3"]):
                 ok.append(f"3-month transaction {tx3:,.0f} >= {CFG['high_mrp_tx3']:,}.")
             else:
@@ -446,7 +475,7 @@ def _high_mrp(d, prof, tx3, dp, ok, reasons, notes):
             R(_r("action", "job_id", "Original Job ID card (hard copy) required - scan/photocopy not accepted. "
                  "No ID? Work photo or visiting card is accepted. " + sug, TID["job_id"]))
     elif prof == "businessman":
-        if tx3 is not None:
+        if tx3 is not None and not _stmt_waived(d):   # 50%+ down payment = no statement, so no 3-month check
             if _ge(tx3, CFG["high_mrp_tx3"]):
                 ok.append(f"3-month transaction {tx3:,.0f} >= {CFG['high_mrp_tx3']:,}.")
             else:
