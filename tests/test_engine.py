@@ -82,28 +82,33 @@ def test_customer_age_reject_has_params_and_english_template():
     assert r["status"] == STATUS_REJECTED
 
 
-def test_customer_age_above_65_asks_team_leader_not_reject():
-    # SOP 10 Dec / owner: above 65 -> ask the team leader; internal only (BP is not told)
+def test_customer_above_65_5_is_rejected():
     r = ev(customer_age=70)
+    assert "customer_age" in keys(r, "reject") and r["status"] == STATUS_REJECTED
+
+
+def test_customer_65_to_65_5_asks_team_leader_not_reject():
+    # 6-month margin: not rejected, but never silent - the TL must OK it (internal only, BP is not told)
+    r = ev(customer_age=65.3)
     x = [a for a in r["reasons"] if a["key"] == "customer_age_high"][0]
     assert x["kind"] == "action" and x["tid"] is None and "team leader" in x["why"]
-    assert "customer_age" not in keys(r, "reject")
     assert r["status"] != STATUS_REJECTED
 
 
-def test_customer_65_to_65_5_still_asks_team_leader():
-    # 6-month margin: not rejected, but never silent - the TL must OK it
-    for age in (65.3, 70):
-        r = ev(customer_age=age)
-        assert "customer_age_high" in keys(r, "action") and r["status"] != STATUS_REJECTED
-    assert "customer_age_high" in [x["key"] for x in ev(customer_age=65.3)["reasons"]]
+def test_statement_waived_ignores_name_mismatch_but_keeps_edited_flag():
+    r = ev(mrp=30000, down_payment_pct=40, name_mismatch=True, guarantor_relation="friend")
+    assert "g_not_family" not in keys(r)
+    r = ev(mrp=30000, down_payment_pct=40, name_mismatch=True, guarantor_relation="friend", is_statement_edited=True)
+    assert "flag:is_statement_edited" in keys(r, "reject")
+    r = ev(mrp=30000, down_payment_pct=20, tx_1_month=3000, name_mismatch=True, guarantor_relation="friend")
+    assert "g_not_family" in keys(r, "return")
 
 
-def test_notes_customer_statement_needs_no_guarantor_nid():
-    r = ev(name_mismatch=False, tx_1_month=3000)
-    assert any("guarantor NID is not needed" in n for n in r["notes"])
-    r = ev(name_mismatch=True, guarantor_relation="mother", tx_1_month=3000)
-    assert any("must give NID" in n for n in r["notes"])
+def test_own_statement_ignores_guarantor_nid_checks():
+    r = ev(name_mismatch=False, tx_1_month=3000, guarantor_nid_edited=True, guarantor_nid_name_mismatch=True)
+    assert "flag:guarantor_nid_edited" not in keys(r) and "nid_name_g" not in keys(r)
+    r = ev(name_mismatch=True, guarantor_relation="mother", tx_1_month=3000, guarantor_nid_edited=True)
+    assert "flag:guarantor_nid_edited" in keys(r, "reject")
 
 
 @pytest.mark.parametrize("age,tid", [(67, "gua.02"), (17, "gua.04")])
@@ -270,3 +275,51 @@ def test_high_mrp_uses_15k_3month_rule_not_2k_1month_rule():
 
     r_low = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_3_month": 12000, "job_id_status": "original"})
     assert "tx3_15k" in keys(r_low)
+
+
+# ---- SOP 10 Dec: big IGNORE / REQUIRED banner data ----------------------------------------------------------------
+def _ign(**kw):
+    base = dict(mrp=30000, down_payment_pct=15, profession="job_holder", guarantor_relation="father", name_mismatch=None)
+    base.update(kw)
+    r = evaluate_application(base)
+    return {x["key"]: x for x in r["ignores"]}, {x["key"]: x for x in r["musts"]}
+
+
+def test_banner_statement_ignored_with_big_down_payment():
+    ign, _ = _ign(down_payment_pct=40)                       # MRP below 50,000: 40%+ -> no statement
+    assert "statement" in ign and ign["statement"]["params"]["need"] == 40
+    ign, _ = _ign(down_payment_pct=15)
+    assert "statement" not in ign
+    ign, _ = _ign(mrp=60000, down_payment_pct=40, profession="rider")   # MRP 50,000+: only 50/60%
+    assert "statement" not in ign
+    ign, _ = _ign(mrp=60000, down_payment_pct=50, profession="rider")
+    assert "statement" in ign and ign["statement"]["params"]["high"] is True
+
+
+def test_banner_guarantor_nid_ignored_when_statement_is_customers_own():
+    ign, must = _ign(name_mismatch=False, tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
+    assert "guarantor_nid" in ign and not must
+    ign, must = _ign(name_mismatch=True, tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
+    assert "guarantor_nid" not in ign and "holder_nid" in must           # someone else's statement -> that person's NID + number
+    ign, must = _ign(name_mismatch=True, down_payment_pct=50)             # no statement needed at all -> nothing required
+    assert "holder_nid" not in must and "statement" in ign
+
+
+# ---- SOP 10 Dec: ages 18-65, 6-month margin above 65 is never silent (ask the TL) ----------------------------------
+@pytest.mark.parametrize("who,age,kind,key", [
+    ("customer", 17.9, "reject", "customer_age"), ("customer", 65.0, None, None), ("customer", 65.3, "action", "customer_age_high"),
+    ("customer", 65.7, "reject", "customer_age"),
+    ("guarantor", 17.9, "return", "guarantor_age"), ("guarantor", 65.0, None, None), ("guarantor", 65.3, "action", "guarantor_age_high"),
+    ("guarantor", 65.7, "return", "guarantor_age"),
+])
+def test_age_rules_sop_10_dec(who, age, kind, key):
+    r = evaluate_application(dict(mrp=30000, down_payment_pct=15, profession="job_holder", guarantor_relation="father", **{f"{who}_age": age}))
+    hits = [(x["kind"], x["key"]) for x in r["reasons"] if "age" in x["key"]]
+    assert hits == ([(kind, key)] if kind else [])
+
+
+def test_template_cleanup_keeps_the_most_used_ones():
+    for tid in ("stm.07", "stm.26", "stm.27", "stm.04", "nid.02", "adr.06", "gua.04"):
+        assert tid in BUILTIN, tid                      # used in the real return history
+    for tid in ("stm.08", "stm.12", "stm.24", "biz.05", "rej.08", "rej.10", "adr.20", "gua.03", "nid.17", "nid.18"):
+        assert tid not in BUILTIN, tid                  # duplicates / contradict the 10 Dec SOP

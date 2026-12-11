@@ -1349,12 +1349,28 @@
     return h("div", { class: "tp-reason", style: `border-left:3px solid ${col}` }, kids);
   }
 
+  // SOP 10 Dec: BIG banner = what to IGNORE for this case (and what is required instead)
+  function ignoreBanner(res) {
+    const rows = [...(res.ignores || []).map((x) => ({ ...x, t: "ignore" })), ...(res.musts || []).map((x) => ({ ...x, t: "must" }))];
+    if (!rows.length) return null;
+    const BN = {
+      statement: (p) => `Down payment ${Math.round(p.dp)}% (MRP ${p.high ? "৫০,০০০ ও বেশি" : "৫০,০০০-এর নিচে"} হলে ${Math.round(p.need)}%+ যথেষ্ট) — Statement চাইবেন না, এর জন্য return-ও করবেন না।`,
+      guarantor_nid: () => "Statement customer-এর নামে — Guarantor-এর NID লাগবে না। শুধু Guarantor-এর চালু নম্বর (ফার্স্ট-ব্লাড রিলেটিভ) লাগবে।",
+      holder_nid: () => "Statement customer-এর নামে নয় — যার নামে statement সেই ব্যক্তিই Guarantor হবেন (ফার্স্ট-ব্লাড রিলেটিভ বা স্বামী/স্ত্রী), তার NID ও চালু নম্বর দিতে হবে।",
+    };
+    return h("div", { class: "tp-ign-wrap" }, rows.map((x) => h("div", { class: "tp-ign " + x.t },
+      h("div", { class: "tp-ign-title" }, (x.t === "ignore" ? "🚫 IGNORE: " : "✅ REQUIRED: ") + x.label),
+      h("div", { class: "tp-ign-why" }, isEn() || !BN[x.key] ? x.why : BN[x.key](x.params || {})))));
+  }
+
   function decisionTab(st) {
     const res = st.result;
     if (!res) return h("div", { class: "tp-card tp-muted" }, ui.scanning ? tr("Scan চলছে…", "Scanning…") : tr("ফলাফল এখনো নেই। ↻ Scan চাপুন।", "No result yet. Click ↻ Scan."));
     const live = res.reasons.filter((r) => !r.dismissed);
     const dismissed = res.reasons.filter((r) => r.dismissed);
     const out = [];
+    const ign = ignoreBanner(res);
+    if (ign) out.push(ign);
     const relNow = st.relation_key || (st.answers && st.answers.guarantor_relation) || Core.mapRelation(st.relation) || "";
     const validSpouseProof = st.answers && ["marriage_certificate", "child_nid", "qr_birth_certificate"].includes(st.answers.spouse_proof);
     const isSpouseStmt = Boolean(st.stmt_name_mismatch || (st.answers && st.answers.name_mismatch === true));

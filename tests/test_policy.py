@@ -51,7 +51,7 @@ def test_admin_changes_min_amount_and_engine_follows(client, admin):
 
 def test_admin_changes_age_limits(client, admin):
     client.put("/api/admin/policy", json={"values": {"customer_age_max": 45}}, headers=admin)
-    assert "customer_age_high" in keys(evaluate_application({**BASE, "customer_age": 52}))
+    assert "customer_age" in keys(evaluate_application({**BASE, "customer_age": 52}))
     client.put("/api/admin/policy", json={"values": {"guarantor_age_min": 25}}, headers=admin)
     assert any(k.startswith("g_age") or "guarantor_age" in k for k in keys(evaluate_application({**BASE, "guarantor_age": 23})))
 

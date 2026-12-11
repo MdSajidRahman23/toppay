@@ -95,6 +95,7 @@ FLAG_TID = {
     "call_info_unverifiable": "rej.27",
 }
 REJECT_FLAGS = list(FLAG_TID)
+GUARANTOR_NID_FLAGS = {"guarantor_nid_edited", "guarantor_nid_not_in_portal", "guarantor_nid_no_sign", "guarantor_nid_ears"}
 
 # Every field the form / API may fill. None = not mentioned.
 FIELDS = [
@@ -213,9 +214,9 @@ def find_missing(d: dict) -> list[tuple[str, str]]:
     waived = _stmt_waived(d)
     if best is None and not is_high_mrp and not waived:
         q.append(("tx_1_month", "Shobcheye bhalo 1 mash-er bKash/Nagad/bank transaction koto? (Debit + Credit / cash-in + cash-out miliye)"))
-    if d.get("name_mismatch") is True and d.get("guarantor_relation") is None:
+    if d.get("name_mismatch") is True and d.get("guarantor_relation") is None and not waived:
         q.append(("guarantor_relation", "Name mismatch ache - guarantor customer-er ke hoy? (father/mother/brother/sister/spouse/onno)"))
-    if d.get("guarantor_relation") == "spouse" and d.get("name_mismatch") is True and d.get("spouse_proof") is None:
+    if d.get("guarantor_relation") == "spouse" and d.get("name_mismatch") is True and d.get("spouse_proof") is None and not waived:
         q.append(("spouse_proof", "Spouse-er jonno marriage certificate ba child-er NID/QR birth certificate ache?"))
 
     if mrp is not None and mrp >= C()["high_mrp"] and prof:
@@ -268,7 +269,10 @@ def evaluate_application(data: dict) -> dict:
     R = reasons.append
 
     # ---- 1. FRAUD / REJECT (English reject reasons)
+    own_stmt = d.get("name_mismatch") is False      # statement is in the customer's own name -> guarantor NID is not needed
     for field in REJECT_FLAGS:
+        if own_stmt and field in GUARANTOR_NID_FLAGS:
+            continue                                  # not needed -> ignored (owner's rule, 10 Dec)
         if _flag(d[field]):
             R(_r("reject", "flag:" + field, f"Red-flag checkbox ticked: {field}", FLAG_TID[field]))
     for who, p in (("Customer", prof), ("Guarantor", gprof)):
@@ -283,16 +287,12 @@ def evaluate_application(data: dict) -> dict:
     if cage is not None:
         if lo <= cage <= hi:
             ok.append(f"Customer age {_fmt_age(cage)} is within {lo}-{hi}.")
-        elif cage > hi:
-            # owner's instruction (10 Dec): above the upper limit is not an automatic reject - always ask the team leader (internal only, BP is not told).
-            # Up to the age margin (6 months) the TL can accept; beyond it the TL decides (normally not served).
-            if cage <= hi + tol:
-                R(_r("action", "customer_age_high",
-                     f"Customer age {_fmt_age(cage)} is above {hi} but within the {tol * 12:.0f}-month margin. Ask the team leader (TL) - accept only with TL's OK."))
-            else:
-                R(_r("action", "customer_age_high",
-                     f"Customer age {_fmt_age(cage)} is above {hi} (more than the {tol * 12:.0f}-month margin). Do not decide alone - ask the team leader (TL)."))
-        elif max(lo - tol, LEGAL_MIN_AGE) <= cage:
+        elif hi < cage <= hi + tol:
+            # owner's rule (10 Dec): 6-month margin above the limit is never silent - the team leader (TL) must OK it (internal only).
+            # Above the margin the customer is rejected (rej.31).
+            R(_r("action", "customer_age_high",
+                 f"Customer age {_fmt_age(cage)} is above {hi} but within the {tol * 12:.0f}-month margin. Ask the team leader (TL) - accept only with TL's OK."))
+        elif max(lo - tol, LEGAL_MIN_AGE) <= cage < lo:
             ok.append(f"Customer age {_fmt_age(cage)} accepted (within the {tol * 12:.0f}-month margin of {lo}-{hi}).")
             notes.append(f"Customer age {_fmt_age(cage)} is outside {lo}-{hi} by less than {tol * 12:.0f} months - accepted.")
         else:
@@ -304,9 +304,12 @@ def evaluate_application(data: dict) -> dict:
     if gage is not None:
         if lo <= gage <= hi:
             ok.append(f"Guarantor age {_fmt_age(gage)} is within {lo}-{hi}.")
-        elif max(lo - tol, LEGAL_MIN_AGE) <= gage <= hi + tol:
+        elif hi < gage <= hi + tol:
+            # owner's rule (10 Dec): the 6-month margin above the limit is never silent - the team leader (TL) must OK it (internal only).
+            R(_r("action", "guarantor_age_high",
+                 f"Guarantor age {_fmt_age(gage)} is above {hi} but within the {tol * 12:.0f}-month margin. Ask the team leader (TL) - accept only with TL's OK."))
+        elif max(lo - tol, LEGAL_MIN_AGE) <= gage < lo:
             ok.append(f"Guarantor age {_fmt_age(gage)} accepted (within the {tol * 12:.0f}-month margin of {lo}-{hi}).")
-            notes.append(f"Guarantor age {_fmt_age(gage)} is outside {lo}-{hi} by less than {tol * 12:.0f} months - accepted.")
         elif gage > hi:
             R(_r("return", "guarantor_age", f"Guarantor age {_fmt_age(gage)} is above {hi} - guarantor must be changed.", TID["g_age_high"]))
         else:
@@ -383,7 +386,7 @@ def evaluate_application(data: dict) -> dict:
     # ---- 1f. Name vs NID, office phone, unemployed customer -> RETURN
     if _flag(d["nid_name_mismatch"]):
         R(_r("return", "nid_name_c", "Customer name does not match the NID.", TID["nid_name_c"]))
-    if _flag(d["guarantor_nid_name_mismatch"]):
+    if _flag(d["guarantor_nid_name_mismatch"]) and d.get("name_mismatch") is not False:
         R(_r("return", "nid_name_g", "Guarantor name does not match the NID.", TID["nid_name_g"]))
     if _flag(d["office_phone_number"]):
         R(_r("return", "office_phone", "An official/office phone number was given - a personal mobile number is required.",
@@ -411,7 +414,7 @@ def evaluate_application(data: dict) -> dict:
                  TID["slip_bad"]))
 
     # ---- 3. NAME MISMATCH
-    if _flag(d["name_mismatch"]):
+    if _flag(d["name_mismatch"]) and not _stmt_waived(d):
         rel = d["guarantor_relation"]
         if rel in C()["first_blood"]:
             ok.append(f"Name mismatch is acceptable: guarantor is first-blood relative ({rel}).")
@@ -426,20 +429,40 @@ def evaluate_application(data: dict) -> dict:
         elif rel is not None:
             R(_r("return", "g_not_family", "Name mismatch: guarantor must be a first-blood relative or a spouse with proof. Change the guarantor.",
                  TID["g_not_family"]))
-    elif d["guarantor_relation"] == "spouse" and d["spouse_proof"] == "none":
+    elif d["guarantor_relation"] == "spouse" and d["spouse_proof"] == "none" and not _stmt_waived(d):
         R(_r("return", "spouse_proof", "Wife-এর NID-তে স্বামীর নাম না থাকলে Marriage Certificate অথবা সন্তানের NID / Birth Certificate দিতে হবে।", TID["spouse_proof"]))
 
     # ---- 4. HIGH-MRP RULES
     if mrp is not None:
         if mrp < C()["high_mrp"]:
             ok.append(f"MRP below {C()['high_mrp']:,} - basic requirements apply.")
-            if _flag(d["statement_in_business_name"]) and d["trade_license_status"] != "valid":
+            if _flag(d["statement_in_business_name"]) and d["trade_license_status"] != "valid" and not _stmt_waived(d):
                 R(_r("action", "lic_business_stmt", "Statement is in a business name - a VALID trade license is required.", TID["lic_none"]))
         else:
             _high_mrp(d, prof, tx3, dp, ok, reasons, notes)
 
     missing = find_missing(d)
+    # What the reviewer can IGNORE for this case (shown as a big banner) and what is REQUIRED instead (SOP 10 Dec).
+    ignores, musts = [], []
+    _mrp, _dp = _num(d.get("mrp")), _num(d.get("down_payment_pct"))
+    if _stmt_waived(d):
+        _high = _mrp >= C()["high_mrp"]
+        _need = C()["dp_no_stmt_pct_high"] if _high else C()["dp_no_stmt_pct"]
+        ignores.append({"key": "statement", "label": "STATEMENT",
+                        "why": f"Down payment {_dp:.0f}% is at least {_need:.0f}% (MRP {'50,000 and above' if _high else 'below 50,000'}): "
+                               "no statement needed - do not ask for it and do not return for it.",
+                        "params": {"dp": _dp, "need": _need, "high": _high}})
+    if own_stmt:
+        ignores.append({"key": "guarantor_nid", "label": "GUARANTOR NID",
+                        "why": "Statement is in the customer's own name: the guarantor's NID is not needed - only a reachable guarantor number "
+                               "(first-blood relative)."})
+    if d.get("name_mismatch") is True and not _stmt_waived(d):
+        musts.append({"key": "holder_nid", "label": "STATEMENT HOLDER'S NID + NUMBER",
+                      "why": "Statement is not in the customer's name: the holder must be the guarantor (first-blood relative, or spouse with proof) "
+                             "and must give his/her NID and a reachable number."})
     out = {
+        "ignores": ignores,
+        "musts": musts,
         "reasons": reasons,
         "passed": ok,
         "notes": notes,

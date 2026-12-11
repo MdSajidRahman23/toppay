@@ -98,15 +98,15 @@
           <label>Down payment %
             <input type="number" name="down_payment_pct" min="0" max="100" inputmode="numeric" />
           </label>
-          <label>সবচেয়ে ভালো ১ মাসের লেনদেন (Cash-in + Cash-out মিলিয়ে)
+          <label data-show="stmt">সবচেয়ে ভালো ১ মাসের লেনদেন (Cash-in + Cash-out মিলিয়ে)
             <input type="number" name="tx_1_month" min="0" inputmode="numeric" />
             <small>Debit + Credit (Cash-in + Cash-out) যোগ করে। গত ৩ মাসের যেকোনো ১ মাসে ২,০০০+ লাগবে (৬,০০০+ হলে Fast-Track)। আবেদনের আগের শেষ ৭ দিন বাদে।</small>
           </label>
-          <label>৩ মাসের মোট (Cash-in + Cash-out যোগ করে)
+          <label data-show="stmt">৩ মাসের মোট (Cash-in + Cash-out যোগ করে)
             <input type="number" name="tx_3_month" min="0" inputmode="numeric" />
             <small>শুধু MRP ৫০,০০০+ হলে লাগে</small>
           </label>
-          <label>Statement কত মাস কভার করে?
+          <label data-show="stmt">Statement কত মাস কভার করে?
             <select name="stmt_months_covered">
               <option value="">—</option><option value="3">৩ মাস (ঠিক আছে)</option>
               <option value="2">২ মাস</option><option value="1">১ মাস</option><option value="0">০ (নেই)</option>
@@ -114,6 +114,7 @@
             <small>Statement tab থেকে নিজে থেকেও বসতে পারে</small>
           </label>
         </div>
+        <p class="note ok hidden" data-show="waived">✅ Down payment যথেষ্ট — এই ক্ষেত্রে <b>statement লাগবে না</b> (SOP ১০ ডিসেম্বর)। Statement-এর ঘর তাই লুকানো আছে।</p>
         <label class="check"><input type="checkbox" name="repeat_customer" /> Repeat customer (user tag আছে)</label>
       </section>
 
@@ -150,10 +151,10 @@
         <label class="check"><input type="checkbox" name="side_prompting" /> পাশ থেকে কেউ বলে দিচ্ছে</label>
         <h4>NID / ফোন নম্বর (ঠিক না হলে Return)</h4>
         <label class="check"><input type="checkbox" name="nid_name_mismatch" /> Customer-এর নাম ও NID-র নাম মেলেনি</label>
-        <label class="check"><input type="checkbox" name="guarantor_nid_name_mismatch" /> Guarantor-এর নাম ও NID-র নাম মেলেনি</label>
+        <label class="check" data-show="gnid"><input type="checkbox" name="guarantor_nid_name_mismatch" /> Guarantor-এর নাম ও NID-র নাম মেলেনি</label>
         <label class="check"><input type="checkbox" name="office_phone_number" /> Office/official phone number দিয়েছে (personal mobile লাগবে)</label>
-        <h4>Name mismatch</h4>
-        <label class="check"><input type="checkbox" name="name_mismatch" /> Customer-এর নাম ও statement-এর নাম মেলেনি (Name mismatch)</label>
+        <h4 data-show="stmt">Name mismatch</h4>
+        <label class="check" data-show="stmt"><input type="checkbox" name="name_mismatch" /> Customer-এর নাম ও statement-এর নাম মেলেনি (Name mismatch)</label>
         <div class="grid" data-show="mismatch">
           <label>Guarantor customer-এর কে হয়?
             <select name="guarantor_relation">
@@ -240,10 +241,11 @@
         <label class="check"><input type="checkbox" name="customer_not_interested" /> Customer আর ফোনটা কিনতে চান না</label>
         <label class="check"><input type="checkbox" name="no_original_nid" /> Original NID নেই (photocopy) — Return হবে</label>
         <h4>Guarantor</h4>
-        <label class="check"><input type="checkbox" name="guarantor_nid_edited" /> NID edit করা</label>
-        <label class="check"><input type="checkbox" name="guarantor_nid_not_in_portal" /> NID portal-এ পাওয়া যায়নি (fake)</label>
-        <label class="check"><input type="checkbox" name="guarantor_nid_no_sign" /> NID-তে sign / fingerprint নেই (fake)</label>
-        <label class="check"><input type="checkbox" name="guarantor_nid_ears" /> NID ছবিতে কান দেখা যায় না (edit-এর লক্ষণ)</label>
+        <p class="note hidden" data-show="gnidoff">ℹ️ Statement customer-এর নামে — Guarantor-এর NID লাগবে না, তাই NID-র check এখানে বন্ধ।</p>
+        <label class="check" data-show="gnid"><input type="checkbox" name="guarantor_nid_edited" /> NID edit করা</label>
+        <label class="check" data-show="gnid"><input type="checkbox" name="guarantor_nid_not_in_portal" /> NID portal-এ পাওয়া যায়নি (fake)</label>
+        <label class="check" data-show="gnid"><input type="checkbox" name="guarantor_nid_no_sign" /> NID-তে sign / fingerprint নেই (fake)</label>
+        <label class="check" data-show="gnid"><input type="checkbox" name="guarantor_nid_ears" /> NID ছবিতে কান দেখা যায় না (edit-এর লক্ষণ)</label>
         <h4>Statement / Loan</h4>
         <label class="check"><input type="checkbox" name="is_statement_edited" /> bKash/Nagad statement edit করা / fake</label>
         <label class="check"><input type="checkbox" name="palmpay_edited" /> PalmPay record edit করা</label>
@@ -291,6 +293,7 @@
 
       <div id="result" class="hidden">
         <div id="badge" class="badge"></div>
+        <div id="ignoreBox" class="ignorebox hidden"></div>
         <div id="fast" class="callout fast hidden"></div>
 
         <div id="missingBox" class="card hidden"><h3>❓ আরো তথ্য লাগবে</h3><ul id="missing"></ul></div>
@@ -431,6 +434,7 @@
       <div id="polForm"></div>
       <div class="dlgbtns">
         <button id="polSave" class="primary" type="button">💾 নীতি Save করুন</button>
+        <button id="polSop" class="mini" type="button" title="বয়স ১৮–৬৫, margin ৬ মাস, statement-waiver DP ৪০/৫০% — Save না করা পর্যন্ত বদলাবে না">📋 SOP ১০ ডিসেম্বর অনুযায়ী বসান</button>
         <button id="polReset" class="mini danger" type="button">↩ সব Default-এ ফেরত</button>
       </div>
       <p id="polStatus" class="muted"></p>

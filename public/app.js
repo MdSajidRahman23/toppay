@@ -85,12 +85,22 @@ function checked(name) { return form.elements[name].checked; }
 function updateVisibility() {
   const prof = val("profession");
   const mrp = Number(val("mrp")) || 0;
+  // SOP 10 Dec: when the down payment is big enough, no statement is needed -> hide its fields (same rule as the engine)
+  const dp = val("down_payment_pct") === "" ? null : Number(val("down_payment_pct"));
+  const highMrp = pv("high_mrp", 50000);
+  const waived = mrp > 0 && dp !== null && dp >= (mrp >= highMrp ? pv("dp_no_stmt_pct_high", 50) : pv("dp_no_stmt_pct", 40));
+  // statement in the customer's own name (needed, entered, names match) -> guarantor NID is not needed
+  const ownStmt = !waived && !checked("name_mismatch") && (val("tx_1_month") !== "" || val("tx_3_month") !== "");
   const flags = {
+    stmt: !waived,
+    waived,
+    gnid: !ownStmt,
+    gnidoff: ownStmt,
     jobstu: prof === "job_holder" || prof === "student",
     biz: prof === "businessman",
     house: prof === "house_owner",
-    mismatch: checked("name_mismatch"),
-    spouse: checked("name_mismatch") && val("guarantor_relation") === "spouse",
+    mismatch: !waived && checked("name_mismatch"),
+    spouse: !waived && checked("name_mismatch") && val("guarantor_relation") === "spouse",
     slip: checked("salary_slip_submitted"),
   };
   document.querySelectorAll("[data-show]").forEach((el) => {
@@ -162,6 +172,8 @@ function collect() {
     if (el.value === "") { data[el.name] = null; return; }
     data[el.name] = el.type === "number" ? Number(el.value) : el.value;
   });
+  // names match + statement entered = statement is the customer's own (engine ignores the guarantor-NID checks then)
+  if (!data.name_mismatch && data.name_mismatch !== undefined && (data.tx_1_month != null || data.tx_3_month != null)) data.name_mismatch = false;
   if (data.no_original_nid) data.has_original_nid = false;
   delete data.no_original_nid;
   return data;
@@ -356,6 +368,25 @@ function fillStrings(id, items) {
   items.forEach((s) => { const li = document.createElement("li"); li.textContent = s; ul.appendChild(li); });
 }
 
+// SOP 10 Dec: tell the reviewer in BIG letters what to IGNORE for this case (and what is required instead)
+const IGN_BN = {
+  statement: (p) => `Down payment ${Math.round(p.dp)}% (MRP ${p.high ? "৫০,০০০ ও তার বেশি" : "৫০,০০০-এর নিচে"} হলে ${Math.round(p.need)}%+ যথেষ্ট) — Statement চাইবেন না, এর জন্য return-ও করবেন না।`,
+  guarantor_nid: () => "Statement customer-এর নামে — Guarantor-এর NID লাগবে না। শুধু Guarantor-এর চালু নম্বর (ফার্স্ট-ব্লাড রিলেটিভ) লাগবে।",
+  holder_nid: () => "Statement customer-এর নামে নয় — যার নামে statement সেই ব্যক্তিই Guarantor হবেন (ফার্স্ট-ব্লাড রিলেটিভ বা স্বামী/স্ত্রী) এবং তার NID ও চালু নম্বর দিতে হবে।",
+};
+function renderIgnore(res) {
+  const box = $("ignoreBox");
+  box.innerHTML = "";
+  const rows = [...(res.ignores || []).map((x) => ({ ...x, t: "ignore" })), ...(res.musts || []).map((x) => ({ ...x, t: "must" }))];
+  box.classList.toggle("hidden", rows.length === 0);
+  rows.forEach((x) => {
+    const d = document.createElement("div"); d.className = "ig " + x.t;
+    const b = document.createElement("b"); b.className = "big"; b.textContent = (x.t === "ignore" ? "🚫 IGNORE: " : "✅ REQUIRED: ") + x.label;
+    const p = document.createElement("span"); p.textContent = (IGN_BN[x.key] ? IGN_BN[x.key](x.params || {}) : x.why);
+    d.appendChild(b); d.appendChild(p); box.appendChild(d);
+  });
+}
+
 function render(res) {
   CURRENT = res;
   LAST_CTX = res.context || LAST_CTX;
@@ -367,6 +398,7 @@ function render(res) {
   $("badge").className = "badge " + cls;
   $("badge").textContent = `${STATUS_ICON[cls]} ${res.status}`;
 
+  renderIgnore(res);
   $("fast").classList.toggle("hidden", !res.fast_track);
   $("fast").textContent = res.fast_track ? "🔒 Internal · " + res.fast_track_msg : "";
 
@@ -1125,6 +1157,8 @@ function renderPolicy(info) {
   $("polNote").textContent = (n ? `${n}টি সেটিং default থেকে আলাদা (হলুদ চিহ্ন)। ` : "সব সেটিং default-এ আছে। ") +
     (info.by ? `শেষ বদল: ${info.by}, ${fmtDate(info.at)}। ` : "") +
     (info.storage === null ? "⚠️ Database যুক্ত নেই, তাই বদলানো যাবে না।" : "Save করলে সবার জন্য সাথে সাথে কাজ করবে।");
+  const stale = Object.entries(SOP_1210).filter(([k, v]) => Number(info.values[k]) !== v).map(([k]) => k);
+  if (stale.length) $("polNote").textContent += ` ⚠️ ${stale.length}টি মান SOP ১০ ডিসেম্বরের থেকে আলাদা — "📋 SOP ১০ ডিসেম্বর অনুযায়ী বসান" চাপুন।`;
   const NAMES = Object.fromEntries(info.spec.map((s) => [s.key, s.label]));
   $("polLog").innerHTML = "";
   (info.log || []).slice(0, 15).forEach((e) => {
@@ -1135,6 +1169,18 @@ function renderPolicy(info) {
   });
   if (!(info.log || []).length) $("polLog").textContent = "এখনো কোনো বদল নেই।";
 }
+// one click fills the SOP-10-December numbers into the form (nothing is saved until "Save")
+const SOP_1210 = { customer_age_min: 18, customer_age_max: 65, guarantor_age_min: 18, guarantor_age_max: 65,
+  age_tolerance_years: 0.5, dp_no_stmt_pct: 40, dp_no_stmt_pct_high: 50 };
+$("polSop").addEventListener("click", () => {
+  let n = 0;
+  Object.entries(SOP_1210).forEach(([k, v]) => {
+    const el = document.querySelector(`#polForm [data-key="${k}"]`);
+    if (el && Number(el.value) !== v) { el.value = v; el.closest("label")?.classList.add("changed"); n++; }
+  });
+  $("polNote").textContent = n ? `✅ ${n}টি ঘর SOP ১০ ডিসেম্বরের মান করা হলো — এবার "Save" চাপুন।` : "✅ সব ঘর আগে থেকেই SOP ১০ ডিসেম্বরের মতো আছে।";
+});
+
 $("polSave").addEventListener("click", async () => {
   const st = $("polStatus");
   try {

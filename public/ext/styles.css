@@ -280,3 +280,11 @@
   font-size: 11px;
   margin: 4px 0;
 }
+
+/* SOP 10 Dec: BIG "IGNORE" / "REQUIRED" banner at the top of the Decision tab */
+.tp-ign-wrap { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.tp-ign { padding: 10px 12px; border-radius: 10px; border: 2px dashed #8b5cf6; background: rgba(124,58,237,0.28); }
+.tp-ign.must { border-color: #f59e0b; background: rgba(180,83,9,0.30); }
+.tp-ign-title { font-size: 19px; font-weight: 900; letter-spacing: .4px; color: #ede9fe; line-height: 1.15; }
+.tp-ign.must .tp-ign-title { color: #fde68a; }
+.tp-ign-why { margin-top: 4px; font-size: 12.5px; line-height: 1.4; color: #e5e7eb; }

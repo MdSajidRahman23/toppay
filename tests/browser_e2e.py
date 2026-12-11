@@ -121,8 +121,30 @@ def admin_policy(p):
     check("admin: reset to default", pg.input_value("#polForm input[data-key=min_month_tx]") == "2000")
     b.close()
 
+def sop_visibility(p):
+    """SOP 10 Dec: fields that are not needed disappear (statement when DP is big enough, guarantor NID when the statement is the customer's)."""
+    b = p.chromium.launch(); pg = b.new_page(viewport={"width": 1280, "height": 900})
+    pg.goto(URL); pg.fill("#lu", USER); pg.fill("#lp", PASS); pg.click("#lbtn"); pg.wait_for_selector("#app:not(.hidden)")
+    vis = lambda sel: pg.locator(sel).first.is_visible()
+    pg.select_option("select[name=profession]", "job_holder"); pg.fill("input[name=mrp]", "30000"); pg.fill("input[name=down_payment_pct]", "20")
+    pg.wait_for_timeout(500)
+    check("sop: DP 20% -> statement fields visible", vis("input[name=tx_1_month]"))
+    check("sop: no tx yet -> guarantor NID flags visible", vis("input[name=guarantor_nid_edited]"))
+    pg.fill("input[name=tx_1_month]", "3000"); pg.wait_for_timeout(500)
+    check("sop: own statement -> guarantor NID flags hidden", not vis("input[name=guarantor_nid_edited]"))
+    pg.check("input[name=name_mismatch]"); pg.wait_for_timeout(400)
+    check("sop: name mismatch -> guarantor NID flags back", vis("input[name=guarantor_nid_edited]"))
+    pg.uncheck("input[name=name_mismatch]"); pg.fill("input[name=down_payment_pct]", "40"); pg.wait_for_timeout(500)
+    check("sop: DP 40% (MRP<50k) -> statement fields hidden", not vis("input[name=tx_1_month]") and not vis("input[name=name_mismatch]"))
+    pg.fill("input[name=mrp]", "60000"); pg.wait_for_timeout(500)
+    check("sop: MRP 60k DP 40% -> statement needed again", vis("input[name=tx_3_month]"))
+    pg.fill("input[name=down_payment_pct]", "50"); pg.wait_for_timeout(500)
+    check("sop: MRP 60k DP 50% -> statement hidden", not vis("input[name=tx_3_month]"))
+    b.close()
+
 with sync_playwright() as p:
     admin_policy(p)
+    sop_visibility(p)
     run(p, "desktop", {"width": 1280, "height": 900})
     run(p, "mobile375", {"width": 375, "height": 800})
 print("FAILS:", fails)

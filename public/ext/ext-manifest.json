@@ -1,7 +1,7 @@
 {
  "name": "TopPay Smart Decision Assistant",
- "version": "3.19.10",
- "generated": "2026-12-10T16:51:37",
+ "version": "3.19.13",
+ "generated": "2026-12-11T10:24:36",
  "files": [
   {
    "path": "README.md",
@@ -45,8 +45,8 @@
   },
   {
    "path": "content.js",
-   "size": 111538,
-   "sha256": "78f61bd401173357bf7a9852b33420f9a012b9d50114a6631b65a6bc17fa12c8"
+   "size": 113151,
+   "sha256": "8222b11930e0a689f87a8e37c18d5d9f8a446fab3df9a2e07f22ecd038b86333"
   },
   {
    "path": "core.js",
@@ -55,8 +55,8 @@
   },
   {
    "path": "engine-local.js",
-   "size": 79024,
-   "sha256": "a95012afc871c71ff45ab77bc5040337cb7894fecf3088783170f722f915d916"
+   "size": 81402,
+   "sha256": "c6f009500389e39af63668e2f004d26c90741bac8064ca96f23defcd70cb5259"
   },
   {
    "path": "injected.js",
@@ -66,7 +66,7 @@
   {
    "path": "manifest.json",
    "size": 1821,
-   "sha256": "15b7d7eb8b73769b5685ea9d3f4ac1a1d76251eac0398bd5e91f5180c3a1f5c1"
+   "sha256": "ec8f3681208ae05cfb0a605562bc8920e79634906d4e4de738bae2bfc0979ba7"
   },
   {
    "path": "ocr.html",
@@ -80,8 +80,8 @@
   },
   {
    "path": "styles.css",
-   "size": 6088,
-   "sha256": "8c9a81b68e3ee11c206e4405c41e3efb7e6f8a1a5aefacecf5d1e15d5f6669b8"
+   "size": 6689,
+   "sha256": "859caed36b7e3f41f391bc768f4f906f4fa253e6aa70359aef5b71314e96d403"
   },
   {
    "path": "upgrade.html",
