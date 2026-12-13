@@ -359,8 +359,12 @@ label.pol.changed span{background:#fff3b0;padding:0 .25rem;border-radius:3px}
 .note { margin: 6px 0 10px; padding: 8px 12px; border-radius: 10px; background: rgba(120,120,120,.12); font-size: .9rem; }
 .note.ok { background: rgba(34,160,90,.14); }
 
-/* SOP 10 Dec: big IGNORE / REQUIRED banner */
-.ignorebox { margin: 8px 0 12px; }
-.ignorebox .ig { margin: 8px 0; padding: 12px 14px; border-radius: 12px; border: 2px dashed #8b5cf6; background: rgba(139,92,246,.16); line-height: 1.45; }
-.ignorebox .ig.must { border-color: #f59e0b; background: rgba(245,158,11,.16); }
-.ignorebox .ig .big { display: block; font-size: 1.4rem; font-weight: 800; letter-spacing: .4px; margin-bottom: 2px; }
+/* SOP 10 Dec: ONE simple IGNORE / CHECK card */
+.ignorebox { margin: 8px 0 12px; padding: 12px 14px; border-radius: 12px; border: 2px solid #8b5cf6; background: rgba(139,92,246,.14); }
+.ignorebox .ig-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.ignorebox .ig-title { font-size: 1.35rem; font-weight: 800; letter-spacing: .4px; margin-right: 4px; }
+.ignorebox .ig-title.chk { font-size: 1.05rem; }
+.ignorebox .ig-chip { padding: 2px 10px; border-radius: 999px; font-weight: 700; }
+.ignorebox .ig-chip.ign { background: #7c3aed; color: #fff; text-decoration: line-through; text-decoration-thickness: 2px; }
+.ignorebox .ig-chip.chk { background: rgba(22,163,74,.22); border: 1px solid #22c55e; }
+.ignorebox .ig-why { margin-top: 6px; font-size: .92rem; line-height: 1.45; }

@@ -270,8 +270,9 @@ def evaluate_application(data: dict) -> dict:
 
     # ---- 1. FRAUD / REJECT (English reject reasons)
     own_stmt = d.get("name_mismatch") is False      # statement is in the customer's own name -> guarantor NID is not needed
+    nid_off = own_stmt or _stmt_waived(d)           # ... or no statement is needed at all (high down payment): only NID of the customer, face and a call
     for field in REJECT_FLAGS:
-        if own_stmt and field in GUARANTOR_NID_FLAGS:
+        if nid_off and field in GUARANTOR_NID_FLAGS:
             continue                                  # not needed -> ignored (owner's rule, 10 Dec)
         if _flag(d[field]):
             R(_r("reject", "flag:" + field, f"Red-flag checkbox ticked: {field}", FLAG_TID[field]))
@@ -381,12 +382,12 @@ def evaluate_application(data: dict) -> dict:
             notes.append(f"{label} {v:,.0f} is BDT {thr - v:,.0f} short of {thr:,} - accepted (margin: BDT {mt}).")
 
     if d["has_original_nid"] is False:
-        R(_r("return", "nid_orig", "Customer must provide the ORIGINAL NID (photocopy not accepted for customer).", TID["nid_orig"]))
+        R(_r("return", "nid_orig", "Customer NID must be the original or a colour scan / colour print (a black-and-white photocopy is not accepted).", TID["nid_orig"]))
 
     # ---- 1f. Name vs NID, office phone, unemployed customer -> RETURN
     if _flag(d["nid_name_mismatch"]):
         R(_r("return", "nid_name_c", "Customer name does not match the NID.", TID["nid_name_c"]))
-    if _flag(d["guarantor_nid_name_mismatch"]) and d.get("name_mismatch") is not False:
+    if _flag(d["guarantor_nid_name_mismatch"]) and d.get("name_mismatch") is not False and not _stmt_waived(d):
         R(_r("return", "nid_name_g", "Guarantor name does not match the NID.", TID["nid_name_g"]))
     if _flag(d["office_phone_number"]):
         R(_r("return", "office_phone", "An official/office phone number was given - a personal mobile number is required.",
@@ -452,10 +453,14 @@ def evaluate_application(data: dict) -> dict:
                         "why": f"Down payment {_dp:.0f}% is at least {_need:.0f}% (MRP {'50,000 and above' if _high else 'below 50,000'}): "
                                "no statement needed - do not ask for it and do not return for it.",
                         "params": {"dp": _dp, "need": _need, "high": _high}})
-    if own_stmt:
+    if nid_off:
         ignores.append({"key": "guarantor_nid", "label": "GUARANTOR NID",
-                        "why": "Statement is in the customer's own name: the guarantor's NID is not needed - only a reachable guarantor number "
-                               "(first-blood relative)."})
+                        "why": ("Statement is in the customer's own name" if own_stmt else "No statement needed (down payment)") +
+                               ": the guarantor's NID is not needed - customer NID, face and a call are enough.",
+                        "params": {"own": bool(own_stmt)}})
+    if own_stmt:
+        ignores.append({"key": "first_blood", "label": "FIRST-BLOOD RULE",
+                        "why": "Statement is in the customer's own name: the guarantor can be ANYONE - only a reachable phone number is needed."})
     if d.get("name_mismatch") is True and not _stmt_waived(d):
         musts.append({"key": "holder_nid", "label": "STATEMENT HOLDER'S NID + NUMBER",
                       "why": "Statement is not in the customer's name: the holder must be the guarantor (first-blood relative, or spouse with proof) "

@@ -45,17 +45,29 @@ test("nagad: MFS TO NAGAD with a foreign number -> advisory warning (no tamper)"
   assert.ok(w && w.level === "warn" && !w.tamper);
 });
 
-test("nagad: account no. must be customer's or guarantor's number", () => {
-  const ok1 = run(build(), { phones: { customer: "+8801700000001", guarantor: "" } });
+test("nagad: account no. must be customer's or guarantor's number (no holder name on the statement)", () => {
+  const ok1 = run(build({ name: "" }), { phones: { customer: "+8801700000001", guarantor: "" } });
   assert.equal(ok1.accountCheck.status, "customer");
-  const ok2 = run(build(), { phones: { customer: "01711111111", guarantor: "01700000001" } });
+  const ok2 = run(build({ name: "" }), { phones: { customer: "01711111111", guarantor: "01700000001" } });
   assert.equal(ok2.accountCheck.status, "guarantor");
-  const bad = run(build(), { phones: { customer: "01711111111", guarantor: "01722222222" } });
+  const bad = run(build({ name: "" }), { phones: { customer: "01711111111", guarantor: "01722222222" } });
   assert.equal(bad.accountCheck.ok, false);
   assert.equal(bad.accountCheck.returnTid, "stm.29");
-  const none = run(build(), {});
+  const none = run(build({ name: "" }), {});
   assert.equal(none.accountCheck.ok, null);          // phones unknown -> not compared, no return
   assert.equal(none.accountCheck.returnTid, null);
+});
+
+test("nagad: statement in the CUSTOMER's name -> the account no. must be the customer's own number (stm.31)", () => {
+  const ok = run(build(), { phones: { customer: "01700000001", guarantor: "01722222222" } });
+  assert.equal(ok.holderCheck.status, "ok_customer");
+  assert.equal(ok.accountCheck.status, "customer");
+  assert.equal(ok.accountCheck.returnTid, null);
+  const guarNo = run(build(), { phones: { customer: "01711111111", guarantor: "01700000001" } });   // customer's name, guarantor's number
+  assert.equal(guarNo.accountCheck.ok, false);
+  assert.equal(guarNo.accountCheck.returnTid, "stm.31");
+  const other = run(build(), { phones: { customer: "01711111111", guarantor: "01722222222" } });
+  assert.equal(other.accountCheck.returnTid, "stm.31");
 });
 
 test("nagad: statement without an account-holder name -> RETURN stm.19", () => {

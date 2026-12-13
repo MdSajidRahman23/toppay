@@ -66,7 +66,7 @@ INDICATORS = {
         ]),
         ("Others", [
             (1, "Other loan app proof needed", "qi.02"),
-            (2, "Incomplete address", "adr.19"),
+            (2, "Incomplete address", "adr.05"),      # adr.05: NID address = Permanent, present address = Residential (the road/holding/landmark templates were removed)
             (3, "IMEI photo missing", "adr.08"),
             (4, "BP + customer photo missing", "adr.06"),
             (5, "Live photo unclear", "qi.03"),

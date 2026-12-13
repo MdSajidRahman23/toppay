@@ -298,7 +298,7 @@ def test_banner_statement_ignored_with_big_down_payment():
 
 def test_banner_guarantor_nid_ignored_when_statement_is_customers_own():
     ign, must = _ign(name_mismatch=False, tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
-    assert "guarantor_nid" in ign and not must
+    assert "guarantor_nid" in ign and "first_blood" in ign and not must      # customer's own statement: guarantor can be ANYONE
     ign, must = _ign(name_mismatch=True, tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
     assert "guarantor_nid" not in ign and "holder_nid" in must           # someone else's statement -> that person's NID + number
     ign, must = _ign(name_mismatch=True, down_payment_pct=50)             # no statement needed at all -> nothing required
@@ -323,3 +323,40 @@ def test_template_cleanup_keeps_the_most_used_ones():
         assert tid in BUILTIN, tid                      # used in the real return history
     for tid in ("stm.08", "stm.12", "stm.24", "biz.05", "rej.08", "rej.10", "adr.20", "gua.03", "nid.17", "nid.18"):
         assert tid not in BUILTIN, tid                  # duplicates / contradict the 10 Dec SOP
+
+
+def test_banner_no_guarantor_nid_when_no_statement_is_needed():
+    # 20,000 phone, 50% down payment: no statement AND no guarantor NID - customer NID, face and a call only
+    ign, must = _ign(mrp=20000, down_payment_pct=50, name_mismatch=None)
+    assert set(ign) == {"statement", "guarantor_nid"} and not must
+    r = evaluate_application(dict(mrp=20000, down_payment_pct=50, profession="job_holder", guarantor_relation="friend",
+                                  guarantor_nid_edited=True, guarantor_nid_name_mismatch=True))
+    assert not [x for x in r["reasons"] if "guarantor_nid" in x["key"] or x["key"] == "nid_name_g"]   # guarantor NID is not looked at
+
+
+def test_nid_scan_and_address_cleanup_sop_10_dec():
+    # customer NID: original OR colour scan/print is fine, only a B/W photocopy is not (SOP: "Color scan + printed + original NID")
+    assert "কালার স্ক্যান" in BUILTIN["nid.02"]["text"] and "সাদা-কালো ফটোকপি" in BUILTIN["nid.02"]["text"]
+    assert "কালার স্ক্যান" in BUILTIN["nid.14"]["text"] and "nid.13" not in BUILTIN
+    # address: area-level is enough -> the road / holding / landmark templates are gone
+    for tid in ("adr.01", "adr.02", "adr.03", "adr.04", "adr.19"):
+        assert tid not in BUILTIN, tid
+    # over-age parent statement: on-site NID photo AND another first-blood relative as guarantor (SOP name-mismatch rules)
+    assert "ফার্স্ট ব্লাড রিলেটিভ" in BUILTIN["stm.11"]["text"] and "ফার্স্ট ব্লাড রিলেটিভ" in BUILTIN["stm.13"]["text"]
+    assert "জামিনদার দিতে হবে না" not in BUILTIN["stm.11"]["text"]
+
+
+def test_first_blood_rule_ignored_only_for_the_customers_own_statement():
+    ign, _ = _ign(name_mismatch=False, guarantor_relation="friend", tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
+    assert "first_blood" in ign
+    r = evaluate_application(dict(mrp=30000, down_payment_pct=15, profession="job_holder", guarantor_relation="friend", name_mismatch=False,
+                                  tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3))
+    assert not [x for x in r["reasons"] if x["key"] == "g_not_family"]         # a friend/colleague guarantor is fine here
+    ign, must = _ign(name_mismatch=True, guarantor_relation="friend", tx_1_month=5000, tx_3_month=9000, stmt_months_covered=3)
+    assert "first_blood" not in ign and "holder_nid" in must                    # someone else's statement: first-blood / spouse only
+
+
+def test_rocket_statement_alternative_template_exists():
+    t = BUILTIN["stm.32"]["text"]
+    assert t.startswith("For customers who are unable to obtain their Rocket statements") and "video recording" in t
+    assert BUILTIN["stm.32"]["kind"] == "return"

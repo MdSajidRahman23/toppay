@@ -567,7 +567,8 @@
     const accountCheck = window.TPStmt.checkAccountNumber(
       a.accountNo,
       { customer: phoneUsable(st.customer_phone) ? st.customer_phone : "", guarantor: phoneUsable(st.guarantor_phone) ? st.guarantor_phone : "" },
-      ui.lang
+      ui.lang,
+      holderCheck.status
     );
     a.accountCheck = accountCheck;
     a.relationCheck = relationCheck;
@@ -1163,7 +1164,7 @@
       has_shop_photos: en ? "Has shop photo with signboard + owner photo?" : "Signboard সহ shop photo + owner-এর photo আছে?",
       name_mismatch: en ? "Statement/NID name mismatch?" : "Statement/NID-এর নামে মিল নেই (name mismatch)?",
       side_prompting: en ? "Someone prompting from the side on call?" : "পাশ থেকে কেউ বলে দিচ্ছে?",
-      has_original_nid: en ? "Has Original NID? (select 'No' if photocopy/scan)" : "Original NID আছে? (না হলে 'না')",
+      has_original_nid: en ? "Has Original / colour-scan NID? (select 'No' if only a B/W photocopy)" : "Original / কালার স্ক্যান NID আছে? (শুধু সাদা-কালো ফটোকপি হলে 'না')",
       office_phone_number: en ? "Customer submitted office phone number?" : "Customer অফিসের ফোন নম্বর দিয়েছে?",
       repeat_customer: en ? "Repeat customer?" : "Repeat customer?",
       outside_address_area: en ? "Address outside service area?" : "ঠিকানা সেবা-এলাকার বাইরে?",
@@ -1247,17 +1248,10 @@
       return h("div", { class: "tp-card" }, kids);
     }
     const fmt = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
-    kids.push(h("div", { class: "tp-muted" }, `Provider: ${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " · 🔓 Auto-unlocked" : ""} · ${tr(`কভার: ${a.sop.covered}/৩ মাস`, `Coverage: ${a.sop.covered}/3 mos`)}`));
+    // one compact line; details only when something is wrong
+    kids.push(h("div", { class: "tp-muted" }, `${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " 🔓" : ""} · ${a.sop.covered}/3 ${tr("মাস", "mos")} · ${tr("সেরা মাস", "Best month")} ৳${fmt(a.sop.best)} · ${tr("৩ মাস", "3-mo")} ৳${fmt(a.sop.total3)}`));
     kids.push(h("div", { class: a.holderCheck.returnTid ? "tp-err" : "tp-muted" }, a.holderCheck.text));
-    if (a.accountCheck && a.accountCheck.text) kids.push(h("div", { class: a.accountCheck.ok === false ? "tp-err" : "tp-muted" }, a.accountCheck.text));
-    if (a.holderCheck.status === "ok_customer") {
-      kids.push(h("div", { style: "color:#34d399;font-size:11px;font-weight:700;margin-top:3px" },
-        tr("📞 Customer Statement মিলেছে — Guarantor-কে শুধু Missed Call দিলেই হবে।", "📞 Customer Statement Matched — Missed call to Guarantor is enough.")));
-    }
-    kids.push(h("div", { class: "tp-muted" }, tr(
-      `সেরা ১ মাস (Debit + Credit মিলিয়ে): ৳${fmt(a.sop.best)} · ৩ মাসের মোট (In+Out): ৳${fmt(a.sop.total3)}`,
-      `Best 1 Month (Debit + Credit): ৳${fmt(a.sop.best)} · 3-Month Total (In+Out): ৳${fmt(a.sop.total3)}`
-    )));
+    if (a.accountCheck && a.accountCheck.text && a.accountCheck.ok !== null) kids.push(h("div", { class: a.accountCheck.ok === false ? "tp-err" : "tp-muted" }, a.accountCheck.text));
     if (a.forbiddenHits && a.forbiddenHits.length) {
       kids.push(h("div", { class: "tp-warn", style: "color:#fbbf24;font-size:11px;margin-top:3px" },
         tr(`⚠️ লোন অ্যাপ লেনদেন (ACTION REQUIRED — স্ক্রিনশট চাইতে হবে): ${a.forbiddenHits.map((x) => x.label).join(", ")}`,
@@ -1265,10 +1259,7 @@
     }
     const warns = (a.signals || []).filter((s) => s.level === "warn");
     warns.forEach((w) => kids.push(h("div", { class: "tp-err" }, "⚠️ " + w.text)));
-    if (!warns.length && (!a.forbiddenHits || !a.forbiddenHits.length)) {
-      kids.push(h("div", { style: "color:#4ade80;font-size:11px;margin-top:3px" }, tr("✔ Font ও Balance যাচাই ঠিক আছে", "✔ Font & Balance verification passed")));
-    }
-    kids.push(pdfPickerButton(st));
+    if (warns.length) kids.push(pdfPickerButton(st));
     return h("div", { class: "tp-card" }, kids);
   }
 
@@ -1349,18 +1340,30 @@
     return h("div", { class: "tp-reason", style: `border-left:3px solid ${col}` }, kids);
   }
 
-  // SOP 10 Dec: BIG banner = what to IGNORE for this case (and what is required instead)
+  // SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK for this case (nothing else in the way)
   function ignoreBanner(res) {
-    const rows = [...(res.ignores || []).map((x) => ({ ...x, t: "ignore" })), ...(res.musts || []).map((x) => ({ ...x, t: "must" }))];
-    if (!rows.length) return null;
-    const BN = {
-      statement: (p) => `Down payment ${Math.round(p.dp)}% (MRP ${p.high ? "৫০,০০০ ও বেশি" : "৫০,০০০-এর নিচে"} হলে ${Math.round(p.need)}%+ যথেষ্ট) — Statement চাইবেন না, এর জন্য return-ও করবেন না।`,
-      guarantor_nid: () => "Statement customer-এর নামে — Guarantor-এর NID লাগবে না। শুধু Guarantor-এর চালু নম্বর (ফার্স্ট-ব্লাড রিলেটিভ) লাগবে।",
-      holder_nid: () => "Statement customer-এর নামে নয় — যার নামে statement সেই ব্যক্তিই Guarantor হবেন (ফার্স্ট-ব্লাড রিলেটিভ বা স্বামী/স্ত্রী), তার NID ও চালু নম্বর দিতে হবে।",
-    };
-    return h("div", { class: "tp-ign-wrap" }, rows.map((x) => h("div", { class: "tp-ign " + x.t },
-      h("div", { class: "tp-ign-title" }, (x.t === "ignore" ? "🚫 IGNORE: " : "✅ REQUIRED: ") + x.label),
-      h("div", { class: "tp-ign-why" }, isEn() || !BN[x.key] ? x.why : BN[x.key](x.params || {})))));
+    const ig = res.ignores || [], mu = res.musts || [];
+    if (!ig.length && !mu.length) return null;
+    const has = (k) => ig.some((x) => x.key === k);
+    const st0 = ig.find((x) => x.key === "statement");
+    const ignoreList = [];
+    if (has("statement")) ignoreList.push("Statement");
+    if (has("guarantor_nid")) ignoreList.push("Guarantor NID");
+    if (has("first_blood")) ignoreList.push(tr("ফার্স্ট-ব্লাড", "First-blood"));
+    const check = ["Customer NID", "Face", tr("কথা (Call)", "Call")];
+    if (!has("statement")) check.push("Statement");
+    if (mu.length) check.push(tr("Statement-ওয়ালার NID + নম্বর", "Statement holder's NID + number"));
+    else if (!has("guarantor_nid")) check.push("Guarantor NID");
+    const chips = (arr, cls) => h("span", { class: "tp-chips" }, arr.map((t) => h("span", { class: "tp-chip " + cls }, t)));
+    let line = "";
+    if (st0) line = tr(`Down payment ${Math.round(st0.params.dp)}% — Statement ও Guarantor NID লাগবে না। শুধু Customer NID, Face আর কথা বলে নিন।`,
+      `Down payment ${Math.round(st0.params.dp)}% — no statement, no guarantor NID. Just customer NID, face and a call.`);
+    else if (has("guarantor_nid")) line = tr("Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।", "Statement is in the customer's name — the guarantor can be anyone (no first-blood rule), no NID, just a working number.");
+    if (mu.length) line += (line ? " " : "") + tr("Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।", "Statement is in someone else's name — that person must be the guarantor (first-blood / spouse) with NID + a working number.");
+    return h("div", { class: "tp-simple" },
+      ignoreList.length ? h("div", { class: "tp-srow tp-ign-title" }, h("span", null, "🚫 IGNORE"), chips(ignoreList, "ign")) : null,
+      h("div", { class: "tp-srow tp-chk-title" }, h("span", null, "✅ CHECK"), chips(check, "chk")),
+      line ? h("div", { class: "tp-ign-why" }, line) : null);
   }
 
   function decisionTab(st) {
@@ -1381,16 +1384,9 @@
           "⚠️ Husband's name missing on Wife's NID: Request Marriage Certificate or their child's NID / Birth Certificate (verify both parents' names appear)."
         ))));
     }
-    const isCustStmt = Boolean((st.stmt_analysis && st.stmt_analysis.holderCheck && st.stmt_analysis.holderCheck.status === "ok_customer") || (st.answers && st.answers.name_mismatch === false && (st.answers.tx_1_month !== undefined || st.answers.tx_3_month !== undefined)));
-    if (isCustStmt) {
-      out.push(h("div", { class: "tp-card", style: "border-color:#10b981;background:rgba(6,95,70,0.32)" },
-        h("div", { style: "color:#6ee7b7;font-weight:700;font-size:12px" }, tr(
-          "📞 Customer Statement — Guarantor-কে শুধু Missed Call দিলেই হবে।",
-          "📞 Customer Statement — Missed call to Guarantor is enough."
-        ))));
-    }
-    out.push(h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;margin-bottom:4px" }, tr(`কারণ ও BP মেসেজ (${live.length})`, `Reasons & BP Messages (${live.length})`)),
-      live.length ? live.map(reasonCard) : h("div", { class: "tp-muted" }, tr("কোনো reject / return / action নেই।", "No reject / return / action."))));
+    out.push(live.length
+      ? h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;margin-bottom:4px" }, tr(`কারণ ও BP মেসেজ (${live.length})`, `Reasons & BP Messages (${live.length})`)), live.map(reasonCard))
+      : h("div", { class: "tp-quiet" }, tr("✔ কোনো reject / return / action নেই।", "✔ Nothing to reject / return / act on.")));
     const stmtCard = statementSummaryCard(st);
     if (stmtCard) out.push(stmtCard);
     if (res.missing.length) {
@@ -1406,8 +1402,6 @@
         dismissed.map((r) => h("div", { class: "tp-muted" }, (r.text || r.why).slice(0, 90),
           h("button", { class: "tp-hbtn", onclick: () => { st.dismissed.delete(r.id); decide(); } }, "↩")))));
     }
-    if (res.notes.length) out.push(h("div", { class: "tp-card" }, h("div", { style: "font-weight:700" }, tr("🔒 Internal note (BP-কে বলবেন না)", "🔒 Internal Note (Do not tell BP)")), res.notes.map((n) => h("div", { class: "tp-muted" }, "• " + n))));
-    if (res.passed.length) out.push(h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;color:#4ade80" }, tr(`✔ পাস (${res.passed.length})`, `✔ Passed (${res.passed.length})`)), res.passed.map((n) => h("div", { class: "tp-muted" }, "• " + n))));
     out.push(h("details", { class: "tp-card" }, h("summary", null, tr("আরো যাচাই (যা portal থেকে বোঝা যায় না)", "More Checks (Manual / Call Verification)")), MORE.map((k) => widget(st, k))));
     return out;
   }
@@ -1493,7 +1487,9 @@
         }, `IMEI${idx + 1}: ${im}`))) : null,
       st.box_imei ? h("div", { class: imeiRes.boxMatch === false ? (st.imei_box_mismatch ? "tp-err" : "tp-muted") : "tp-muted", style: imeiRes.boxMatch === false && !st.imei_box_mismatch ? "margin-top:4px;color:#fbbf24" : "margin-top:4px" }, imeiRes.summary) : null,
       h("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin-top:6px" },
-        h("a", { class: "tp-hbtn", style: "text-decoration:none", href: "https://support.oppo.com/cn/check/", target: "_blank", rel: "noopener" }, "🌐 OPPO Check"),
+        h("a", { class: "tp-hbtn", style: "text-decoration:none", href: "https://support.oppo.com/cn/check/", target: "_blank", rel: "noopener" }, "🌐 OPPO (CN)"),
+        h("a", { class: "tp-hbtn", style: "text-decoration:none", href: "https://support.oppo.com/in/check/", target: "_blank", rel: "noopener" }, "🌐 OPPO (IN)"),
+        h("a", { class: "tp-hbtn", style: "text-decoration:none", href: "https://www.realme.com/bd/support/phonecheck", target: "_blank", rel: "noopener" }, "🌐 Realme (BD)"),
         h("a", { class: "tp-hbtn", style: "text-decoration:none", href: "https://www.imei.info/", target: "_blank", rel: "noopener" }, "🌐 IMEI.info"),
         h("button", {
           class: "tp-hbtn",
@@ -1584,8 +1580,13 @@
   const yn = (v) => (v === true ? tr("আছে ✔", "Yes ✔") : v === false ? tr("নেই ❌", "No ❌") : "—");
 
   function flagsTab(st) {
+    const res = st.result;
+    const extra = [];
+    if (res && res.notes.length) extra.push(h("div", { class: "tp-card" }, h("div", { style: "font-weight:700" }, tr("🔒 Internal note (BP-কে বলবেন না)", "🔒 Internal Note (Do not tell BP)")), res.notes.map((n) => h("div", { class: "tp-muted" }, "• " + n))));
+    if (res && res.passed.length) extra.push(h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;color:#4ade80" }, tr(`✔ পাস (${res.passed.length})`, `✔ Passed (${res.passed.length})`)), res.passed.map((n) => h("div", { class: "tp-muted" }, "• " + n))));
     return [
       h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;margin-bottom:4px" }, tr("আগের Audit Opinion", "Previous Audit Opinion")), st.audit_history.length ? st.audit_history.map((x) => h("div", { class: "tp-muted" }, "• " + x)) : h("div", { class: "tp-muted" }, tr("নেই", "None"))),
+      ...extra,
       h("div", { class: "tp-card" }, h("div", { style: "font-weight:700;margin-bottom:4px" }, tr("Extension-এর নিজের যাচাই", "Extension Built-in Checks")),
         st.phone_findings.length ? st.phone_findings.map((f) => h("div", { class: "tp-muted" }, (f.kind === "return" ? "↩ " : "ℹ️ ") + f.title)) : h("div", { class: "tp-muted" }, tr("ফোন নম্বরে সমস্যা নেই।", "No phone number issues found.")),
         st.face_verify_empty ? h("div", { class: "tp-muted" }, tr("ℹ️ Face Verification Photo খালি — দরকার হলে 'adr.09' manual reason দিন।", "ℹ️ Face Verification Photo is empty — add 'adr.09' manually if needed.")) : null),

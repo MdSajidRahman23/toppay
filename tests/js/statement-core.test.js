@@ -82,3 +82,34 @@ test("analyze end to end + holder name", () => {
   assert.equal(a.provider.id, "bkash");
   assert.equal(a.provider.verified, true); // bKash/Nagad = full authenticity check
 });
+
+/* Overview Total In / Total Out vs the rows: a difference is a WARNING that says where it differs - never a reject.
+   (Genuine statements can differ: a row the reader missed, fee / cashback counted another way.) */
+const OV_ROWS = [{ date: "2026-09-01", in: 60, out: 0, charge: 0, balance: 60 }, { date: "2026-09-02", in: 30, out: 0, charge: 0, balance: 90 },
+  { date: "2026-09-03", in: 0, out: 40, charge: 1, balance: 49 }];
+const OV_INTEG = { duplicates: [], outOfPeriod: [], chronoBreaks: 0, invalidIds: [], totalTrxIds: 0, uniqueTrxIds: 0, missingFee: [] };
+const ovSignals = (ovIn, ovOut, lang = "en") => T.signals({ fontNames: [] }, OV_ROWS, { checked: 3, broken: 0 }, { id: "bkash" },
+  { overviewIn: ovIn, overviewOut: ovOut, isBkashLayout: true }, lang, OV_INTEG).filter((x) => /Overview|Total In|Total Out/.test(x.text));
+
+test("overview totals that match (Out may include the fee column) -> ok", () => {
+  const s = ovSignals(90, 41);
+  assert.equal(s.length, 1);
+  assert.equal(s[0].level, "ok");
+});
+test("overview totals that differ -> located warning, NOT a tamper / reject", () => {
+  const s = ovSignals(100, 41);
+  assert.equal(s.length, 1);
+  assert.equal(s[0].level, "warn");
+  assert.ok(!s[0].tamper);                                   // never auto-rejects
+  assert.match(s[0].text, /Total In: Overview ৳100\.00 vs rows ৳90\.00/);
+  assert.match(s[0].text, /NOT a reject/);
+  const o = ovSignals(90, 60);
+  assert.match(o[0].text, /Total Out: Overview ৳60\.00 vs rows ৳41\.00/);
+  assert.ok(!o[0].tamper);
+});
+test("overview mismatch names a double-counted row when one row explains the difference", () => {
+  const s = ovSignals(60, 41);                               // rows say 90 but Overview says 60: the 30 row may be extra
+  assert.match(s[0].text, /a row of ৳30\.00 dated 2026-09-02 may be counted twice/);
+  const bn = ovSignals(100, 41, "bn");
+  assert.match(bn[0].text, /reject নয়/);
+});

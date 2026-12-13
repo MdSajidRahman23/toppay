@@ -91,11 +91,12 @@ function updateVisibility() {
   const waived = mrp > 0 && dp !== null && dp >= (mrp >= highMrp ? pv("dp_no_stmt_pct_high", 50) : pv("dp_no_stmt_pct", 40));
   // statement in the customer's own name (needed, entered, names match) -> guarantor NID is not needed
   const ownStmt = !waived && !checked("name_mismatch") && (val("tx_1_month") !== "" || val("tx_3_month") !== "");
+  const nidOff = ownStmt || waived;   // no guarantor NID when the statement is the customer's or no statement is needed
   const flags = {
     stmt: !waived,
     waived,
-    gnid: !ownStmt,
-    gnidoff: ownStmt,
+    gnid: !nidOff,
+    gnidoff: nidOff,
     jobstu: prof === "job_holder" || prof === "student",
     biz: prof === "businessman",
     house: prof === "house_owner",
@@ -368,23 +369,31 @@ function fillStrings(id, items) {
   items.forEach((s) => { const li = document.createElement("li"); li.textContent = s; ul.appendChild(li); });
 }
 
-// SOP 10 Dec: tell the reviewer in BIG letters what to IGNORE for this case (and what is required instead)
-const IGN_BN = {
-  statement: (p) => `Down payment ${Math.round(p.dp)}% (MRP ${p.high ? "৫০,০০০ ও তার বেশি" : "৫০,০০০-এর নিচে"} হলে ${Math.round(p.need)}%+ যথেষ্ট) — Statement চাইবেন না, এর জন্য return-ও করবেন না।`,
-  guarantor_nid: () => "Statement customer-এর নামে — Guarantor-এর NID লাগবে না। শুধু Guarantor-এর চালু নম্বর (ফার্স্ট-ব্লাড রিলেটিভ) লাগবে।",
-  holder_nid: () => "Statement customer-এর নামে নয় — যার নামে statement সেই ব্যক্তিই Guarantor হবেন (ফার্স্ট-ব্লাড রিলেটিভ বা স্বামী/স্ত্রী) এবং তার NID ও চালু নম্বর দিতে হবে।",
-};
+// SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK for this case
 function renderIgnore(res) {
   const box = $("ignoreBox");
   box.innerHTML = "";
-  const rows = [...(res.ignores || []).map((x) => ({ ...x, t: "ignore" })), ...(res.musts || []).map((x) => ({ ...x, t: "must" }))];
-  box.classList.toggle("hidden", rows.length === 0);
-  rows.forEach((x) => {
-    const d = document.createElement("div"); d.className = "ig " + x.t;
-    const b = document.createElement("b"); b.className = "big"; b.textContent = (x.t === "ignore" ? "🚫 IGNORE: " : "✅ REQUIRED: ") + x.label;
-    const p = document.createElement("span"); p.textContent = (IGN_BN[x.key] ? IGN_BN[x.key](x.params || {}) : x.why);
-    d.appendChild(b); d.appendChild(p); box.appendChild(d);
-  });
+  const ig = res.ignores || [], mu = res.musts || [];
+  box.classList.toggle("hidden", !ig.length && !mu.length);
+  if (!ig.length && !mu.length) return;
+  const has = (k) => ig.some((x) => x.key === k);
+  const st0 = ig.find((x) => x.key === "statement");
+  const row = (title, items, cls) => {
+    const r = document.createElement("div"); r.className = "ig-row";
+    const t = document.createElement("b"); t.className = "ig-title " + cls; t.textContent = title; r.appendChild(t);
+    items.forEach((x) => { const c = document.createElement("span"); c.className = "ig-chip " + cls; c.textContent = x; r.appendChild(c); });
+    box.appendChild(r);
+  };
+  const ign = []; if (has("statement")) ign.push("Statement"); if (has("guarantor_nid")) ign.push("Guarantor NID"); if (has("first_blood")) ign.push("ফার্স্ট-ব্লাড");
+  const chk = ["Customer NID", "Face", "কথা (Call)"]; if (!has("statement")) chk.push("Statement");
+  if (mu.length) chk.push("Statement-ওয়ালার NID + নম্বর"); else if (!has("guarantor_nid")) chk.push("Guarantor NID");
+  if (ign.length) row("🚫 IGNORE", ign, "ign");
+  row("✅ CHECK", chk, "chk");
+  let line = "";
+  if (st0) line = `Down payment ${Math.round(st0.params.dp)}% — Statement ও Guarantor NID লাগবে না। শুধু Customer NID, Face আর কথা বলে নিন।`;
+  else if (has("guarantor_nid")) line = "Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।";
+  if (mu.length) line += (line ? " " : "") + "Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।";
+  if (line) { const p = document.createElement("div"); p.className = "ig-why"; p.textContent = line; box.appendChild(p); }
 }
 
 function render(res) {

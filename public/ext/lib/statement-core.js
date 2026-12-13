@@ -1194,12 +1194,37 @@
           || Math.abs(sumOutWithFee - parsedInfo.overviewOut) <= 0.05
           || Math.abs(sumOut - parsedInfo.overviewOut) <= 0.05;
         if (Math.abs(sumIn - parsedInfo.overviewIn) > 0.05 || !outMatches) {
+          // NOT a reject: the Overview totals can differ from the rows for harmless reasons (a row the reader missed,
+          // fee / cashback counted another way). Show exactly WHERE it differs so the reviewer can check by hand.
+          const f = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const bestOut = parsedInfo.overviewOut === null ? sumOut
+            : (Math.abs(sumOutWithFee - parsedInfo.overviewOut) <= Math.abs(sumOut - parsedInfo.overviewOut) ? sumOutWithFee : sumOut);
+          const hint = (diff, key) => {
+            const d = Math.abs(diff);
+            const hit = (rows || []).find((r) => Math.abs((r[key] || 0) - d) <= 0.05 && d > 0.05);
+            if (!hit) return "";
+            return diff > 0
+              ? (en ? ` (a row of ৳${f(d)} dated ${hit.date} may be counted twice / extra)` : ` (${hit.date}-এর ৳${f(d)}-এর একটি সারি দুইবার/বাড়তি ধরা হয়ে থাকতে পারে)`)
+              : "";
+          };
+          const where = [];
+          const dIn = sumIn - parsedInfo.overviewIn;
+          if (Math.abs(dIn) > 0.05) {
+            where.push(en
+              ? `Total In: Overview ৳${f(parsedInfo.overviewIn)} vs rows ৳${f(sumIn)} (${dIn > 0 ? "rows are higher" : "rows are lower — a row may be missing from the reading"} by ৳${f(Math.abs(dIn))})${hint(dIn, "in")}`
+              : `Total In: Overview ৳${f(parsedInfo.overviewIn)}, লেনদেনের যোগফল ৳${f(sumIn)} (${dIn > 0 ? "যোগফল বেশি" : "যোগফল কম — কোনো সারি পড়া বাদ পড়তে পারে"}, পার্থক্য ৳${f(Math.abs(dIn))})${hint(dIn, "in")}`);
+          }
+          if (!outMatches) {
+            const dOut = bestOut - parsedInfo.overviewOut;
+            where.push(en
+              ? `Total Out: Overview ৳${f(parsedInfo.overviewOut)} vs rows ৳${f(bestOut)} (${dOut > 0 ? "rows are higher" : "rows are lower — a row may be missing from the reading"} by ৳${f(Math.abs(dOut))})${hint(dOut, "out")}`
+              : `Total Out: Overview ৳${f(parsedInfo.overviewOut)}, লেনদেনের যোগফল ৳${f(bestOut)} (${dOut > 0 ? "যোগফল বেশি" : "যোগফল কম — কোনো সারি পড়া বাদ পড়তে পারে"}, পার্থক্য ৳${f(Math.abs(dOut))})${hint(dOut, "out")}`);
+          }
           out.push({
             level: "warn",
-            tamper: true,
             text: en
-              ? "Overview Total In/Out does not match the sum of transaction rows — figures may have been edited."
-              : "Overview-এর Total In/Out-এর সাথে লেনদেনের যোগফল মেলেনি — সংখ্যায় edit হয়ে থাকতে পারে।",
+              ? `⚠️ Overview Total In/Out ≠ sum of the rows — ${where.join("; ")}. This is NOT a reject (${(rows || []).length} rows were read): check this statement by hand — a row the reader missed, fee/cashback counted differently, or edited figures.`
+              : `⚠️ Overview-এর Total In/Out আর লেনদেনের যোগফল মেলেনি — ${where.join("; ")}। এটা reject নয় (${(rows || []).length}টি সারি পড়া হয়েছে): নিজে একবার দেখে নিন — reader কোনো সারি মিস করেছে, fee/cashback আলাদা ভাবে ধরা হয়েছে, অথবা সংখ্যা বদলানো হয়েছে কি না।`,
           });
         } else {
           out.push({
@@ -1354,13 +1379,29 @@
 
   /* Nagad prints the account number in the header. The statement must belong to the Customer's or the Guarantor's number -
      any other number is not acceptable (stm.29). phones = { customer, guarantor } - compared on this computer only. */
-  function checkAccountNumber(accountNo, phones, lang) {
+  function checkAccountNumber(accountNo, phones, lang, holderStatus) {
     const en = lang === "en";
     const last10 = (v) => String(v || "").replace(/\D/g, "").slice(-10);
     const acc = last10(accountNo);
     const c = last10(phones && phones.customer), g = last10(phones && phones.guarantor);
-    if (!acc || acc.length < 10) return { status: "unknown", ok: null, returnTid: null, text: "" };
-    if (!c && !g) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer/Guarantor phone not available yet — account number not compared." : "Customer/Guarantor-এর ফোন নম্বর পাওয়া যায়নি — account number মেলানো হয়নি।" };
+    const none = { status: "unknown", ok: null, returnTid: null, text: "" };
+    if (!acc || acc.length < 10) return none;
+    // Statement is in the CUSTOMER's name -> the application must be made with THAT number (= the customer's number).
+    // Statement is in the GUARANTOR's name -> it must be the guarantor's number. (SOP: statement holder = the number on the application)
+    const need = holderStatus === "ok_customer" ? "customer" : holderStatus === "ok_guarantor_fb" ? "guarantor" : "";
+    if (need) {
+      const want = need === "customer" ? c : g, other = need === "customer" ? g : c;
+      const who = need === "customer" ? (en ? "Customer" : "Customer") : (en ? "Guarantor" : "Guarantor");
+      if (!want) return { status: "no_phones", ok: null, returnTid: null, text: en ? `${who}'s phone not available yet — account number not compared.` : `${who}-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।` };
+      if (acc === want) return { status: need, ok: true, returnTid: null, text: en ? `✅ Statement is in the ${who}'s name and account no. ${accountNo} = ${who}'s number.` : `✅ Statement ${who}-এর নামে এবং account no. ${accountNo} = ${who}-এর নম্বর।` };
+      return {
+        status: "holder_number_mismatch", ok: false, returnTid: "stm.31",
+        text: en
+          ? `❌ RETURN (stm.31): Statement is in the ${who}'s name but its account no. ${accountNo} is ${acc === other ? "the other person's" : "not the " + who + "'s"} number. The application must be made with the statement's own number.`
+          : `❌ RETURN (stm.31): Statement ${who}-এর নামে, কিন্তু account no. ${accountNo} ${who}-এর নম্বর নয়${acc === other ? " (অন্যজনের নম্বর)" : ""}। Statement-এর নম্বর দিয়েই আবেদন করতে হবে।`,
+      };
+    }
+    if (!c && !g) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer/Guarantor phone not available yet — account number not compared." : "Customer/Guarantor-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।" };
     if (acc === c) return { status: "customer", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Customer's number.` : `✅ Statement-এর account no. ${accountNo} = Customer-এর নম্বর।` };
     if (acc === g) return { status: "guarantor", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Guarantor's number.` : `✅ Statement-এর account no. ${accountNo} = Guarantor-এর নম্বর।` };
     return {
@@ -1505,7 +1546,7 @@
     const nagadHeaderSeen = Boolean(parsed.nagad && parsed.nagad.headerSeen);
     const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang, { nagadHeaderSeen });
     const accountNo = (parsed.nagad && parsed.nagad.accountNo) || "";
-    const accountCheck = checkAccountNumber(accountNo, input.phones, lang);
+    const accountCheck = checkAccountNumber(accountNo, input.phones, lang, holderCheck.status);
     const forbiddenHits = isFull ? scanBkashKeywords(lines) : [];
 
     return {
