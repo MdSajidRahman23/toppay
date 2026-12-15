@@ -1,7 +1,7 @@
 {
  "name": "TopPay Smart Decision Assistant",
- "version": "3.19.16",
- "generated": "2026-12-15T01:14:03",
+ "version": "3.19.17",
+ "generated": "2026-12-15T09:56:28",
  "files": [
   {
    "path": "README.md",
@@ -45,8 +45,8 @@
   },
   {
    "path": "content.js",
-   "size": 113865,
-   "sha256": "b41ff95b2a9a2b77a10688bc69d776f2868e724f44d8a1183167cd02474ddeb0"
+   "size": 113983,
+   "sha256": "3798bb5e21d8f776323e7fdd3a08204129351e9a159be9151a2b3aa12a9e40eb"
   },
   {
    "path": "core.js",
@@ -66,7 +66,7 @@
   {
    "path": "manifest.json",
    "size": 1821,
-   "sha256": "c7eb4d7475e8cc172a5646cd2f7e99e8d24f8ca771dccf2285f70d8460c051ec"
+   "sha256": "c6e3b3eca7e06284e978dee96d612db937334075a47d844ede9c33d79984d7ae"
   },
   {
    "path": "ocr.html",

@@ -491,7 +491,7 @@
       tx3Exempt: p.tx3_exempt || 30000,
       tolerance: p.money_tolerance || 60,
       months: p.statement_months || 3,
-      excludeLastDays: p.exclude_last_days || 7,
+      excludeLastDays: Number.isFinite(Number(p.exclude_last_days)) ? Number(p.exclude_last_days) : 0,   // 0 = nothing excluded (the old "|| 7" turned 0 back into 7)
     };
 
     let buffer = isBuffer ? urlOrBuffer : null;

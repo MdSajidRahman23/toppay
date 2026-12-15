@@ -91,3 +91,16 @@ def test_log_and_template_placeholders_follow_policy(client, admin):
     assert info["log"][0]["by"] and info["log"][0]["changes"]["guarantor_age_min"] == [18, 23]
     ctx = client.get("/api/templates", headers=admin).json()["context"]
     assert ctx["g_age_min"] == 23 and ctx["g_age_max"] == 60
+
+
+def test_sop_button_values_equal_the_defaults():
+    """The admin 'SOP 10 December' button (public/app.js) and policy.py defaults must say the same numbers."""
+    import re, pathlib
+    js = pathlib.Path(__file__).resolve().parent.parent.joinpath("public", "app.js").read_text(encoding="utf-8")
+    body = re.search(r"const SOP_1210 = \{(.*?)\};", js, re.S).group(1)
+    preset = {k: float(v) for k, v in re.findall(r"(\w+):\s*([\d.]+)", body)}
+    spec = {s["key"]: s["default"] for s in policy.SPEC}
+    assert "exclude_last_days" in preset and len(preset) >= 8
+    for k, v in preset.items():
+        assert k in spec, k
+        assert float(spec[k]) == v, (k, spec[k], v)

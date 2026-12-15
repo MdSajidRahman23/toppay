@@ -1181,28 +1181,33 @@ function renderPolicy(info) {
   });
   if (!(info.log || []).length) $("polLog").textContent = "এখনো কোনো বদল নেই।";
 }
-// one click fills the SOP-10-December numbers into the form (nothing is saved until "Save")
+// one click: puts the SOP-10-December numbers in AND saves them; the result is shown right under the buttons
 const SOP_1210 = { customer_age_min: 18, customer_age_max: 65, guarantor_age_min: 18, guarantor_age_max: 65,
-  age_tolerance_years: 0.5, dp_no_stmt_pct: 40, dp_no_stmt_pct_high: 50 };
-$("polSop").addEventListener("click", () => {
-  let n = 0;
-  Object.entries(SOP_1210).forEach(([k, v]) => {
-    const el = document.querySelector(`#polForm [data-key="${k}"]`);
-    if (el && Number(el.value) !== v) { el.value = v; el.closest("label")?.classList.add("changed"); n++; }
-  });
-  $("polNote").textContent = n ? `✅ ${n}টি ঘর SOP ১০ ডিসেম্বরের মান করা হলো — এবার "Save" চাপুন।` : "✅ সব ঘর আগে থেকেই SOP ১০ ডিসেম্বরের মতো আছে।";
-});
-
-$("polSave").addEventListener("click", async () => {
+  age_tolerance_years: 0.5, dp_no_stmt_pct: 40, dp_no_stmt_pct_high: 50, exclude_last_days: 0 };
+async function polSaveNow(okMsg) {
   const st = $("polStatus");
   try {
     const out = await api("/api/admin/policy", "PUT", { values: polRead() });
     renderPolicy(out);
-    st.textContent = Object.keys(out.changed).length ? "✅ Save হয়েছে — এখন থেকে নতুন নিয়ম চলবে।" : "কিছু বদলায়নি।";
+    st.textContent = okMsg || (Object.keys(out.changed).length ? "✅ Save হয়েছে — এখন থেকে নতুন নিয়ম চলবে।" : "কিছু বদলায়নি।");
     if (LIB) { await ensureLib(true); }
     evaluate();
   } catch (e) { st.textContent = "❌ " + e.message; }
+}
+$("polSop").addEventListener("click", async () => {
+  const st = $("polStatus");
+  const names = Object.fromEntries((POL_SPEC || []).map((x) => [x.key, x.label]));
+  const done = [];
+  Object.entries(SOP_1210).forEach(([k, v]) => {
+    const el = document.querySelector(`#polForm [data-key="${k}"]`);
+    if (el && Number(el.value) !== v) { done.push(`${names[k] || k}: ${el.value} → ${v}`); el.value = v; el.closest("label")?.classList.add("changed"); }
+  });
+  if (!done.length) { st.textContent = "✅ সব ঘর আগে থেকেই SOP ১০ ডিসেম্বরের মতো আছে — কিছু বদলানোর দরকার নেই।"; return; }
+  st.textContent = "⏳ SOP-র মান বসিয়ে Save হচ্ছে…";
+  await polSaveNow(`✅ SOP ১০ ডিসেম্বর বসানো ও Save হয়েছে (${done.length}টি বদল): ${done.join("; ")}`);
 });
+
+$("polSave").addEventListener("click", () => polSaveNow());
 $("polReset").addEventListener("click", async () => {
   if (!confirm("সব সংখ্যা SOP-র default মানে ফিরে যাবে। নিশ্চিত?")) return;
   try { renderPolicy(await api("/api/admin/policy/reset", "POST", { keys: null })); $("polStatus").textContent = "✅ Default-এ ফিরেছে।"; evaluate(); }
