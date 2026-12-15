@@ -25,8 +25,8 @@ def test_automatic_reason_has_resolved_text_and_rule(client, user):
     out = post(client, user, {"tx_1_month": 1000})
     r = next(x for x in out["reasons"] if x["id"] == "tx_month")
     assert r["source"] == "auto" and r["kind"] == "return" and r["tid"] == "stm.04" and not r["dismissed"]
-    assert "{m3}" not in r["text"] and r["template"].count("{m3}") == 1
-    assert "যে কোন এক মাসে" in r["text"] and r["why"]
+    assert "{m3}" not in r["text"] and "মিলিয়ে ২০০০ টাকা" in r["text"]   # owner wording (13 Dec): no month placeholder
+    assert "যেকোনো ১ মাসে" in r["text"] and r["why"]
 
 
 def test_manual_reject_forces_rejected(client, user):

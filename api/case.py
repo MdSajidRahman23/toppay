@@ -58,7 +58,7 @@ def build_case(data: dict, manual=None, dismissed=None) -> dict:
         "status_detail": {"active": combo["active"], "dismissed": combo["dismissed"]},
         "reasons": reasons,
         "passed": res["passed"], "notes": res["notes"], "missing": res["missing"],
-        "ignores": res.get("ignores", []), "musts": res.get("musts", []),
+        "ignores": res.get("ignores", []), "musts": res.get("musts", []), "plan": res.get("plan", {}),
         "fast_track": res["fast_track"], "fast_track_msg": res["fast_track_msg"],
         "context": ctx,
     }

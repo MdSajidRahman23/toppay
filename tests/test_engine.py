@@ -360,3 +360,11 @@ def test_rocket_statement_alternative_template_exists():
     t = BUILTIN["stm.32"]["text"]
     assert t.startswith("For customers who are unable to obtain their Rocket statements") and "video recording" in t
     assert BUILTIN["stm.32"]["kind"] == "return"
+
+
+def test_plan_tells_the_down_payment_tier_for_the_simple_card():
+    r = evaluate_application(dict(mrp=20000, down_payment_pct=15, profession="job_holder", guarantor_relation="father"))
+    assert r["plan"] == {"dp": 15, "mrp": 20000, "waived": False}
+    r = evaluate_application(dict(mrp=20000, down_payment_pct=40, profession="job_holder", guarantor_relation="father"))
+    assert r["plan"]["waived"] is True and r["plan"]["dp"] == 40
+    assert evaluate_application(dict(mrp=20000))["plan"]["dp"] is None

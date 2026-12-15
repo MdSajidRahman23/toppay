@@ -39,7 +39,7 @@ SPEC = [
     {"key": "fast_track_tx", "group": "Statement ও লেনদেন", "label": "Fast-track লেনদেন (১ মাসে)", "type": "int", "default": 6000, "min": 0, "max": 10000000, "unit": "৳"},
     {"key": "money_tolerance", "group": "Statement ও লেনদেন", "label": "টাকার tolerance (এত কম থাকলেও গ্রহণযোগ্য)", "type": "int", "default": 60, "min": 0, "max": 1000, "unit": "৳",
      "help": "২,০০০ − ৬০ = ১,৯৪০ হলেও পাস। MRP-তে এই tolerance নেই।"},
-    {"key": "exclude_last_days", "group": "Statement ও লেনদেন", "label": "আবেদনের আগের কত দিনের লেনদেন বাদ", "type": "int", "default": 7, "min": 0, "max": 31, "unit": "দিন", "help": "Statement Checker-এ কাজে লাগে।"},
+    {"key": "exclude_last_days", "group": "Statement ও লেনদেন", "label": "আবেদনের আগের কত দিনের লেনদেন বাদ (০ = বাদ নয়, সব গোনা হবে)", "type": "int", "default": 0, "min": 0, "max": 31, "unit": "দিন", "help": "Statement Checker-এ কাজে লাগে।"},
     # --- MRP
     {"key": "mrp_factor", "group": "MRP", "label": "MRP = Total Product Amount × ?", "type": "float", "default": 0.9, "min": 0.1, "max": 1, "unit": "গুণক"},
     {"key": "high_mrp", "group": "MRP", "label": "'বেশি MRP' শুরু (এর সমান বা বেশি হলে বাড়তি নিয়ম)", "type": "int", "default": 50000, "min": 0, "max": 10000000, "unit": "৳"},

@@ -369,15 +369,17 @@ function fillStrings(id, items) {
   items.forEach((s) => { const li = document.createElement("li"); li.textContent = s; ul.appendChild(li); });
 }
 
-// SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK for this case
+// SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK, by down payment
 function renderIgnore(res) {
   const box = $("ignoreBox");
   box.innerHTML = "";
-  const ig = res.ignores || [], mu = res.musts || [];
-  box.classList.toggle("hidden", !ig.length && !mu.length);
-  if (!ig.length && !mu.length) return;
+  const ig = res.ignores || [], mu = res.musts || [], plan = res.plan || {};
+  const dp = plan.dp != null ? Math.round(plan.dp) : null;
+  const show = ig.length || mu.length || dp !== null;
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
   const has = (k) => ig.some((x) => x.key === k);
-  const st0 = ig.find((x) => x.key === "statement");
+  const waived = Boolean(plan.waived);
   const row = (title, items, cls) => {
     const r = document.createElement("div"); r.className = "ig-row";
     const t = document.createElement("b"); t.className = "ig-title " + cls; t.textContent = title; r.appendChild(t);
@@ -385,15 +387,16 @@ function renderIgnore(res) {
     box.appendChild(r);
   };
   const ign = []; if (has("statement")) ign.push("Statement"); if (has("guarantor_nid")) ign.push("Guarantor NID"); if (has("first_blood")) ign.push("ফার্স্ট-ব্লাড");
-  const chk = ["Customer NID", "Face", "কথা (Call)"]; if (!has("statement")) chk.push("Statement");
+  const chk = ["Customer NID", "Face", "IMEI check", "কথা (Call)"]; if (!waived) chk.push("Statement");
   if (mu.length) chk.push("Statement-ওয়ালার NID + নম্বর"); else if (!has("guarantor_nid")) chk.push("Guarantor NID");
   if (ign.length) row("🚫 IGNORE", ign, "ign");
   row("✅ CHECK", chk, "chk");
   let line = "";
-  if (st0) line = `Down payment ${Math.round(st0.params.dp)}% — Statement ও Guarantor NID লাগবে না। শুধু Customer NID, Face আর কথা বলে নিন।`;
-  else if (has("guarantor_nid")) line = "Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।";
-  if (mu.length) line += (line ? " " : "") + "Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।";
-  if (line) { const p = document.createElement("div"); p.className = "ig-why"; p.textContent = line; box.appendChild(p); }
+  if (waived) line = `Down payment ${dp}% — Customer NID, Face, IMEI আর Call দেখে দিয়ে দিন। Statement ও Guarantor NID লাগবে না।`;
+  else if (dp !== null) line = `Down payment ${dp}% — Customer NID ও Face দেখুন, IMEI check করুন, Statement নিন।`;
+  if (!waived && has("guarantor_nid")) line += " Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।";
+  if (mu.length) line += " Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।";
+  if (line) { const p = document.createElement("div"); p.className = "ig-why"; p.textContent = line.trim(); box.appendChild(p); }
 }
 
 function render(res) {

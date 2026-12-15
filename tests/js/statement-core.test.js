@@ -33,14 +33,14 @@ const LINES = [
   "12/11/2026  Cash In late  9,000.00  15,150.00",
 ];
 
-test("rows, direction from balance, SOP month rule + 7-day exclusion", () => {
+test("rows, direction from balance, SOP month rule (days before the application are counted)", () => {
   const { rows } = T.parseRows(LINES);
   assert.equal(rows.length, 7);
   const s = T.sopCheck(rows, "2026-11-15");
   assert.deepEqual(s.months.map((m) => m.month), ["2026-08", "2026-09", "2026-10"]);
   assert.equal(s.months[0].in, 3000);
   assert.equal(s.best, 4000);            // Nov 2026 rule: Debit + Credit (cash-in + cash-out) of the month are added
-  assert.equal(s.total3, 3000 + 1000 + 2500 + 500 + 1950 + 800);
+  assert.equal(s.total3Prev, 3000 + 1000 + 2500 + 500 + 1950 + 800);
   assert.ok(s.passMin); assert.ok(!s.passFast);
   assert.equal(s.covered, 3);
 });
@@ -53,10 +53,20 @@ test("tolerance: 1,940 passes, 1,900 fails; fast-track with tolerance", () => {
   assert.ok(!T.sopCheck(mk(5900), "2026-11-15").passFast);
 });
 
-test("last 7 days before application are ignored", () => {
+test("owner rule (13 Dec): the days right before the application ARE counted", () => {
   const rows = [{ date: "2026-10-28", in: 5000, out: 0, balance: null }, { date: "2026-10-20", in: 100, out: 0, balance: null }];
-  // application 2026-11-03 -> cutoff 2026-10-27, so the 28th is ignored
-  assert.equal(T.sopCheck(rows, "2026-11-03").best, 100);
+  assert.equal(T.sopCheck(rows, "2026-11-03").best, 5100);     // nothing is excluded any more
+});
+
+test("owner rule (13 Dec): the current month counts ONLY when the last 3 months fall short", () => {
+  const short = [{ date: "2026-09-10", in: 1500, out: 0, balance: null }, { date: "2026-11-02", in: 2500, out: 0, balance: null }];
+  const a = T.sopCheck(short, "2026-11-03");
+  assert.equal(a.best, 2500); assert.ok(a.usedCurrentForBest); assert.ok(a.passMin);
+  const enough = [{ date: "2026-10-10", in: 2500, out: 0, balance: null }, { date: "2026-11-02", in: 9000, out: 0, balance: null }];
+  const b = T.sopCheck(enough, "2026-11-03");
+  assert.equal(b.best, 2500); assert.ok(!b.usedCurrentForBest);   // the 3 months are enough: current month not used
+  const none = [{ date: "2026-09-10", in: 500, out: 0, balance: null }, { date: "2026-11-02", in: 600, out: 0, balance: null }];
+  assert.ok(!T.sopCheck(none, "2026-11-03").passMin);              // even with the current month still below 2,000
 });
 
 test("balance arithmetic detects an altered balance", () => {

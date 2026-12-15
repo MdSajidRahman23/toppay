@@ -40,7 +40,7 @@ test("nagad: provider detected, phone numbers are NEVER read as money", () => {
   assert.equal(octOut, 1500);
 });
 
-test("nagad: month total = Debit + Credit (no fee rows), 7 days excluded", () => {
+test("nagad: month total = Debit + Credit (no fee rows); days before the application are counted", () => {
   const lines = build(SPEC);
   const r = T.parseRows(lines, [], T.detectProvider(lines));
   const s = T.sopCheck(r.rows, "2026-11-16", {}, lines);
@@ -49,7 +49,8 @@ test("nagad: month total = Debit + Credit (no fee rows), 7 days excluded", () =>
   assert.deepEqual([m["2026-09"].in, m["2026-09"].out], [0, 20]);
   assert.deepEqual([m["2026-10"].in, m["2026-10"].out], [2505, 1500]);
   assert.equal(s.best, 4005);
-  assert.equal(s.total3, 605 + 20 + 4005);
+  assert.equal(s.total3Prev, 605 + 20 + 4005);
+  assert.equal(s.total3, s.total3Prev + (s.usedCurrentForTotal3 ? s.current.in + s.current.out : 0));   // current month only when the 3 months are short
 });
 
 test("nagad: genuine statement -> no tamper flag; balance and Sl. checks pass", () => {

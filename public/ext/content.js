@@ -129,7 +129,7 @@
         has_work_id: null, has_salary_slip: null, has_onsite_photo: null, has_signature: null, face_verify_empty: false,
         pdf_candidates: [], stmt_url: "", stmt_running: false, stmt_pending_recheck: false, stmt_probing: false, stmt_password_failed: false, stmt_error: "", stmt_analysis: null, stmt_unlocked_with: "",
         stmt_best_month: null, stmt_total_3m: null, stmt_months_covered: null,
-        stmt_name_mismatch: false, stmt_guarantor_relation: "", stmt_forbidden_hit: false, stmt_forbidden_hits: [], stmt_return_tid: "",
+        stmt_name_mismatch: false, stmt_customer_match: false, stmt_guarantor_relation: "", stmt_forbidden_hit: false, stmt_forbidden_hits: [], stmt_return_tid: "",
         audit_history: [], phone_findings: [], answers: {}, ignored: new Set(), dismissed: new Set(), result: null, manualAge: null, manualGAge: null, api_extracted: false,
       };
     }
@@ -574,6 +574,7 @@
     a.relationCheck = relationCheck;
     a.holderCheck = holderCheck;
     st.stmt_name_mismatch = holderCheck.status === "ok_guarantor_fb";
+    st.stmt_customer_match = holderCheck.status === "ok_customer";   // statement is in the customer's own name -> engine: guarantor NID not needed
     st.stmt_guarantor_relation = holderCheck.status === "ok_guarantor_fb" ? rel : "";
     st.stmt_return_tid = (accountCheck && accountCheck.returnTid) || holderCheck.returnTid || "";
   }
@@ -1249,7 +1250,7 @@
     }
     const fmt = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
     // one compact line; details only when something is wrong
-    kids.push(h("div", { class: "tp-muted" }, `${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " 🔓" : ""} · ${a.sop.covered}/3 ${tr("মাস", "mos")} · ${tr("সেরা মাস", "Best month")} ৳${fmt(a.sop.best)} · ${tr("৩ মাস", "3-mo")} ৳${fmt(a.sop.total3)}`));
+    kids.push(h("div", { class: "tp-muted" }, `${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " 🔓" : ""} · ${a.sop.covered}/3 ${tr("মাস", "mos")} · ${tr("সেরা মাস", "Best month")} ৳${fmt(a.sop.best)}${a.sop.usedCurrentForBest ? tr(" (চলতি মাস)", " (current month)") : ""} · ${tr("৩ মাস", "3-mo")} ৳${fmt(a.sop.total3)}`));
     kids.push(h("div", { class: a.holderCheck.returnTid ? "tp-err" : "tp-muted" }, a.holderCheck.text));
     if (a.accountCheck && a.accountCheck.text && a.accountCheck.ok !== null) kids.push(h("div", { class: a.accountCheck.ok === false ? "tp-err" : "tp-muted" }, a.accountCheck.text));
     if (a.forbiddenHits && a.forbiddenHits.length) {
@@ -1340,30 +1341,35 @@
     return h("div", { class: "tp-reason", style: `border-left:3px solid ${col}` }, kids);
   }
 
-  // SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK for this case (nothing else in the way)
+  // SOP 10 Dec: ONE simple card - what to IGNORE and what to CHECK, by down payment (no extra reading)
   function ignoreBanner(res) {
-    const ig = res.ignores || [], mu = res.musts || [];
-    if (!ig.length && !mu.length) return null;
+    const ig = res.ignores || [], mu = res.musts || [], plan = res.plan || {};
+    const dp = plan.dp != null ? Math.round(plan.dp) : null;
+    if (!ig.length && !mu.length && dp === null) return null;
     const has = (k) => ig.some((x) => x.key === k);
-    const st0 = ig.find((x) => x.key === "statement");
+    const waived = Boolean(plan.waived);
     const ignoreList = [];
     if (has("statement")) ignoreList.push("Statement");
     if (has("guarantor_nid")) ignoreList.push("Guarantor NID");
     if (has("first_blood")) ignoreList.push(tr("ফার্স্ট-ব্লাড", "First-blood"));
-    const check = ["Customer NID", "Face", tr("কথা (Call)", "Call")];
-    if (!has("statement")) check.push("Statement");
+    const check = ["Customer NID", "Face", tr("IMEI check", "IMEI check"), tr("কথা (Call)", "Call")];
+    if (!waived) check.push("Statement");
     if (mu.length) check.push(tr("Statement-ওয়ালার NID + নম্বর", "Statement holder's NID + number"));
     else if (!has("guarantor_nid")) check.push("Guarantor NID");
     const chips = (arr, cls) => h("span", { class: "tp-chips" }, arr.map((t) => h("span", { class: "tp-chip " + cls }, t)));
     let line = "";
-    if (st0) line = tr(`Down payment ${Math.round(st0.params.dp)}% — Statement ও Guarantor NID লাগবে না। শুধু Customer NID, Face আর কথা বলে নিন।`,
-      `Down payment ${Math.round(st0.params.dp)}% — no statement, no guarantor NID. Just customer NID, face and a call.`);
-    else if (has("guarantor_nid")) line = tr("Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।", "Statement is in the customer's name — the guarantor can be anyone (no first-blood rule), no NID, just a working number.");
-    if (mu.length) line += (line ? " " : "") + tr("Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।", "Statement is in someone else's name — that person must be the guarantor (first-blood / spouse) with NID + a working number.");
+    if (waived) line = tr(`Down payment ${dp}% — Customer NID, Face, IMEI আর Call দেখে দিয়ে দিন। Statement ও Guarantor NID লাগবে না।`,
+      `Down payment ${dp}% — just customer NID, face, IMEI and a call, then approve. No statement, no guarantor NID.`);
+    else if (dp !== null) line = tr(`Down payment ${dp}% — Customer NID ও Face দেখুন, IMEI check করুন, Statement নিন।`,
+      `Down payment ${dp}% — check customer NID and face, check the IMEI, take the statement.`);
+    if (!waived && has("guarantor_nid")) line += tr(" Statement customer-এর নামে — Guarantor যে কেউ হতে পারে (ফার্স্ট-ব্লাড লাগবে না), NID লাগবে না, শুধু চালু নম্বর।",
+      " Statement is in the customer's name — the guarantor can be anyone (no first-blood rule), no NID, just a working number.");
+    if (mu.length) line += tr(" Statement অন্যের নামে — তাকেই Guarantor দিতে হবে (ফার্স্ট-ব্লাড / স্বামী-স্ত্রী), তার NID + চালু নম্বর লাগবে।",
+      " Statement is in someone else's name — that person must be the guarantor (first-blood / spouse) with NID + a working number.");
     return h("div", { class: "tp-simple" },
       ignoreList.length ? h("div", { class: "tp-srow tp-ign-title" }, h("span", null, "🚫 IGNORE"), chips(ignoreList, "ign")) : null,
       h("div", { class: "tp-srow tp-chk-title" }, h("span", null, "✅ CHECK"), chips(check, "chk")),
-      line ? h("div", { class: "tp-ign-why" }, line) : null);
+      line ? h("div", { class: "tp-ign-why" }, line.trim()) : null);
   }
 
   function decisionTab(st) {

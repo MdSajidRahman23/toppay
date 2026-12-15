@@ -337,15 +337,15 @@ def evaluate_application(data: dict) -> dict:
             else:
                 R(_r("return", "tx_month",
                      f"No month reaches BDT {C()['min_month_tx']:,} in combined cash-in + cash-out (best month {best:,.0f}); "
-                     f"the last {C()['exclude_last_days']} days before the application are not counted. Ask for another statement.",
+                     f"none of the last 3 months (nor the current month so far) reaches it. Ask for another statement.",
                      TID["tx_month"]))
         if _ge(best, C()["fast_track_tx"]):
             fast_track = True
     if d.get("name_mismatch") is False and (best is not None or _num(d.get("tx_3_month")) is not None):
         notes.insert(0, "Customer Statement verified: Guarantor-কে শুধু Missed Call দিলেই হবে (missed call to guarantor is enough).")
         notes.insert(1, "Statement is in the customer's own name: guarantor NID is not needed (only a reachable guarantor number).")
-    notes.append(f"Statement must cover the last {C()['statement_months']} months; the last {C()['exclude_last_days']} days before application "
-                 f"are not counted. Cash-in + Cash-out (Debit + Credit) combined is counted for the {C()['min_month_tx']:,} / {C()['fast_track_tx']:,} / 15k / 30k rules.")
+    notes.append(f"Statement must cover the last {C()['statement_months']} months. The days right before the application ARE counted; if none of the last 3 months "
+                 f"reaches the amount, the current month is counted too. Cash-in + Cash-out (Debit + Credit) combined is counted for the {C()['min_month_tx']:,} / {C()['fast_track_tx']:,} / 15k / 30k rules.")
 
     # ---- 1d. Relationship check during the call (nervous slips get one chance; no prompting)
     rc = d["relation_check"]
@@ -466,6 +466,7 @@ def evaluate_application(data: dict) -> dict:
                       "why": "Statement is not in the customer's name: the holder must be the guarantor (first-blood relative, or spouse with proof) "
                              "and must give his/her NID and a reachable number."})
     out = {
+        "plan": {"dp": _dp, "mrp": _mrp, "waived": bool(_stmt_waived(d))},
         "ignores": ignores,
         "musts": musts,
         "reasons": reasons,

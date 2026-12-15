@@ -43,7 +43,7 @@
       card.appendChild(el("p", a.relationCheck.ok === false ? "sig high" : "", a.relationCheck.text));
     }
 
-    card.appendChild(el("p", "", `লেনদেন পাওয়া গেছে: ${a.rows}টি (পড়তে না পারা: ${a.skipped}টি)। শেষ ${a.sop.excluded} দিন বাদ (${a.sop.cutoff}-এর পরের লেনদেন ধরা হয়নি)।`));
+    card.appendChild(el("p", "", `লেনদেন পাওয়া গেছে: ${a.rows}টি (পড়তে না পারা: ${a.skipped}টি)। আবেদনের আগের দিনগুলোও গোনা হয়েছে (${a.sop.cutoff} পর্যন্ত)।`));
 
     const tb = el("table", "stt");
     const head = el("tr");
@@ -54,7 +54,15 @@
       [m.month, fmt(m.in), fmt(m.out), fmt(m.in + m.out), m.count].forEach((v) => tr.appendChild(el("td", "", String(v))));
       tb.appendChild(tr);
     });
+    if (a.sop.current && a.sop.current.count > 0) {
+      const cm = a.sop.current, trc = el("tr", "cur");
+      [cm.month + " (চলতি মাস)", fmt(cm.in), fmt(cm.out), fmt(cm.in + cm.out), cm.count].forEach((v) => trc.appendChild(el("td", "", String(v))));
+      tb.appendChild(trc);
+    }
     card.appendChild(tb);
+    if (a.sop.usedCurrentForBest || a.sop.usedCurrentForTotal3) {
+      card.appendChild(el("p", "", "ℹ️ গত ৩ মাসে প্রয়োজনীয় লেনদেন নেই, তাই চলতি মাসও গোনা হয়েছে (আবেদনের আগের দিনগুলোসহ)।"));
+    }
 
     card.appendChild(el("p", "", `📌 MRP < ৳৫০,০০০ হলে (যেকোনো ১ মাসে Debit + Credit (Cash-in + Cash-out) মিলিয়ে ≥ ৳২,০০০): সেরা মাস ৳${fmt(a.sop.best)} — ${a.sop.passMin ? "✅ পাস (মাঝের মাসে লেনদেন না থাকলেও চলবে)" : "❌ পাস হয়নি"}${a.sop.passFast ? " · ⚡ ৬,০০০+ (Fast-track)" : ""}`));
     card.appendChild(el("p", "", `📌 MRP ≥ ৳৫০,০০০ হলে (৩ মাসের মোট Cash-in + Cash-out ≥ ৳১৫,০০০): ৩ মাসের মোট ৳${fmt(a.sop.total3)} — ${a.sop.passHighMrp15k ? "✅ ১৫,০০০+ পাস" : "❌ ১৫,০০০ হয়নি"}${a.sop.passHighMrpExempt30k ? " · ⭐ ৩০,০০০+ (Job ID/License ছাড়)" : ""} · স্টেটমেন্ট কভার: ${a.sop.covered}/৩ মাস`));

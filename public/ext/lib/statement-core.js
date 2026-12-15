@@ -13,7 +13,7 @@
     tx3Exempt: 30000,
     tolerance: 60,
     months: 3,
-    excludeLastDays: 7,
+    excludeLastDays: 0,   // owner (13 Dec): the days right before the application ARE counted
   };
 
   const FIRST_BLOOD = new Set(["father", "mother", "son", "daughter", "brother", "sister"]);
@@ -872,8 +872,19 @@
       if (p) { p.in += r.in; p.out += r.out; p.count++; }
     }
     const list = months.map((k) => per[k]);
-    const best = Math.max(0, ...list.map((p) => p.in + p.out));
-    const total3 = list.reduce((s, p) => s + p.in + p.out, 0);
+    // Current month so far: counted ONLY when the last 3 months do not reach the amount (owner, 13 Dec)
+    const curKey = safeAppIso.slice(0, 7);
+    const current = { month: curKey, in: 0, out: 0, count: 0 };
+    for (const r of rows) {
+      if (r.date <= cutoff && monthKey(r.date) === curKey) { current.in += r.in; current.out += r.out; current.count++; }
+    }
+    const curTotal = current.in + current.out;
+    const best3 = Math.max(0, ...list.map((p) => p.in + p.out));
+    const total3Prev = list.reduce((s, p) => s + p.in + p.out, 0);
+    let best = best3, usedCurrentForBest = false;
+    if (best3 < c.minMonth - c.tolerance && curTotal > best3) { best = curTotal; usedCurrentForBest = true; }
+    let total3 = total3Prev, usedCurrentForTotal3 = false;
+    if (total3Prev < c.highMrpTx3 - c.tolerance && curTotal > 0) { total3 = total3Prev + curTotal; usedCurrentForTotal3 = true; }
     const activeMonths = list.filter((p) => p.count > 0).length;
 
     const dates = rows.map((r) => r.date).sort();
@@ -894,6 +905,11 @@
       total3,
       activeMonths,
       covered,
+      current,
+      best3,
+      total3Prev,
+      usedCurrentForBest,
+      usedCurrentForTotal3,
       passMin: best >= c.minMonth - c.tolerance,
       passFast: best >= c.fastTrack - c.tolerance,
       passHighMrp15k: total3 >= c.highMrpTx3 - c.tolerance,

@@ -577,6 +577,7 @@
     if (st.stmt_total_3m != null) data.tx_3_month = st.stmt_total_3m;
     if (st.stmt_months_covered != null) data.stmt_months_covered = st.stmt_months_covered;
     if (st.stmt_name_mismatch === true) data.name_mismatch = true;
+    else if (st.stmt_customer_match === true) data.name_mismatch = false;   // customer's own statement
     if (st.stmt_guarantor_relation && !data.guarantor_relation) data.guarantor_relation = st.stmt_guarantor_relation;
 
     Object.entries(st.answers || {}).forEach(([k, v]) => { if (v !== "" && v !== null && v !== undefined) data[k] = v; });
