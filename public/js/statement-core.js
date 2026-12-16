@@ -428,21 +428,23 @@
   ];
   const BANK_HEADER_RE = /(?:islami\s*bank|bank\s*bangladesh|bank\s*plc|bank\s*ltd|bank\s*limited|agent\s*banking|account\s*statement|statement\s*of\s*account|brac\s*bank|city\s*bank|dutch[\s-]*bangla\s*bank|eastern\s*bank|prime\s*bank|mutual\s*trust|sonali\s*bank|janata\s*bank|agrani\s*bank|rupali\s*bank|pubali\s*bank|uttara\s*bank|ific\s*bank|ncc\s*bank|one\s*bank|standard\s*chartered|hsbc|ab\s*bank|southeast\s*bank|mercantile\s*bank|jamuna\s*bank|shahjalal|exim\s*bank|social\s*islami|al[\s-]*arafah|first\s*security|premier\s*bank|dhaka\s*bank|midland\s*bank|modhumoti\s*bank|nrb\s*bank|sbac\s*bank|padma\s*bank|shimanto\s*bank|citizens\s*bank|bengal\s*commercial|community\s*bank|global\s*islami|union\s*bank|meghna\s*bank)/i;
 
-  function detectProvider(lines) {
-    const topHead = lines.slice(0, 18).join(" ");
+  function detectProvider(lines, meta) {
+    const mt = meta || {};
+    const maker = [mt.author, mt.creator, mt.title, mt.producer].join(" ");
+    // The HEADER = everything before the transaction table. Transaction rows must NOT decide the provider: a bKash
+    // row like "MFS Transfer (NPSB) ... / TRX ID: ... / Nagad" mentions Nagad, a Nagad row can mention bKash.
+    const tblAt = lines.findIndex((l, i) => i > 2 && /(?:Date\s*&?\s*Time|Txn\s*Date\s*Time|Transaction\s*Type|\bSl\.\s)/i.test(l) && /Balance/i.test(l));
+    const topHead = lines.slice(0, tblAt > 0 ? Math.min(tblAt, 24) : 16).join(" ");
     const head = lines.slice(0, 40).join(" ");
     const tail = lines.slice(-20).join(" ");
-    const combined = head + " " + tail;
-
-    if (/ডাক বিভাগের ডিজিটাল লেনদেন|nagad\.com\.bd|Nagad\s*(?:Statement|Account|Wallet|Customer)/i.test(combined)
-        || (/Statement Generation Date/i.test(head) && /Last KYC Status/i.test(head))
-        || (/\bnagad\b|নগদ/i.test(topHead) && !/transfer\s*to|send\s*money\s*to|wallet/i.test(topHead))) {
-      return PROVIDERS.find((p) => p.id === "nagad");
-    }
-
-    if (/bKash\s*Statement|bKash\s*Account|Customer\s*Wallet|16247|bkash\.com/i.test(combined)) {
-      return PROVIDERS.find((p) => p.id === "bkash");
-    }
+    const bkashStrong = /bKash\s*Statement|bKash\s*Account\s*Number|www\.bkash\.com|\b16247\b/i.test(topHead) || /bkash/i.test(maker);
+    const nagadStrong = (/Statement Generation Date/i.test(topHead) && /Last KYC Status/i.test(topHead))
+      || /ডাক বিভাগের ডিজিটাল লেনদেন|nagad\.com\.bd/i.test(topHead + " " + tail) || /nagad/i.test(maker);
+    if (bkashStrong && !nagadStrong) return PROVIDERS.find((p) => p.id === "bkash");
+    if (nagadStrong && !bkashStrong) return PROVIDERS.find((p) => p.id === "nagad");
+    if (bkashStrong && nagadStrong) return PROVIDERS.find((p) => p.id === (/bKash\s*Statement/i.test(topHead) ? "bkash" : "nagad"));
+    if (/\bnagad\b|নগদ/i.test(topHead) && !/transfer\s*to|send\s*money\s*to|wallet/i.test(topHead)) return PROVIDERS.find((p) => p.id === "nagad");
+    if (/Customer\s*Wallet|bkash/i.test(topHead)) return PROVIDERS.find((p) => p.id === "bkash");
 
     const hasBankTableCols = (/\bWithdraw\b/i.test(head) && /\bDeposit\b/i.test(head))
       || (/\bDebit\b/i.test(head) && /\bCredit\b/i.test(head) && /\bBalance\b/i.test(head) && !/bkash|nagad/i.test(topHead));
@@ -1535,7 +1537,7 @@
   function analyze(input) {
     const lang = input.lang || "bn";
     const lines = input.lines || [];
-    const provider = detectProvider(lines);
+    const provider = detectProvider(lines, input.meta);
     const isFull = provider.id === "bkash" || provider.id === "nagad";
     const parsed = parseRows(lines, input.structuredRows, provider);
     const sop = sopCheck(parsed.rows, input.appDate, input.cfg, lines);

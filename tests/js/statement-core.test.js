@@ -123,3 +123,28 @@ test("overview mismatch names a double-counted row when one row explains the dif
   const bn = ovSignals(100, 41, "bn");
   assert.match(bn[0].text, /reject নয়/);
 });
+
+
+/* Provider detection must come from the HEADER / PDF maker, never from words inside transaction rows.
+   Real case (15 Dec): a genuine bKash statement has rows like "MFS Transfer (NPSB) ... / TRX ID: ... / Nagad"; the old code saw
+   "Nagad" in the first 18 lines, called it a Nagad statement and rejected it (Nagad font rule) as fake. */
+const BKASH_HEAD = ["bKash Statement", "Md.Shamim Akter Shohel", "bKash Account Number: 01818517821", "User Type: Customer",
+  "Statement Period: 01 Sep 2026 to 30 Nov 2026", "Issue Date: 15 Dec 2026 09:28 PM", "Overview", "Total Out: 47,968.21", "Total In: 47,926.00",
+  "Date & Time  Transaction Type  Transaction Details  Out  In  Charge/Fee  Balance"];
+const BKASH_ROWS = ["01-Sep-26 08:44:30 PM  Card to bKash  TRX ID: DI112PNXHV / My card one  500.00  545.01",
+  "01-Sep-26 09:23:13 PM  MFS Transfer (NPSB)  01810189718 / TRX ID: DI182RGHSI / Nagad  520.00  -4.42  20.59",
+  "01-Sep-26 10:50:40 PM  Card to bKash  TRX ID: DI152UUKCB / My card one  500.00  520.59",
+  "01-Sep-26 10:51:40 PM  MFS Transfer (NPSB)  01810189718 / TRX ID: DI132UVLCR / Nagad  500.00  -4.25  16.34",
+  "05-Sep-26 03:02:17 PM  Send Money  01893568850 / TRX ID: DI506RQ04C  1,000.00  1,016.34"];
+test("a bKash statement whose rows mention Nagad is still a bKash statement", () => {
+  assert.equal(T.detectProvider([...BKASH_HEAD, ...BKASH_ROWS, "www.bkash.com 16247"]).id, "bkash");
+  assert.equal(T.detectProvider([...BKASH_HEAD, ...BKASH_ROWS], { author: "bKash Limited", producer: "OpenPDF 1.3.32" }).id, "bkash");
+  assert.equal(T.detectProvider(["Statement of Account", "KEMAL ATATURK AVENUE", ...BKASH_ROWS], { author: "bKash Limited" }).id, "bkash");   // maker alone is enough
+});
+test("a Nagad statement whose rows mention bKash is still a Nagad statement", () => {
+  const nagad = ["Statement of Account", "36 DELTA DAHLIA", "Statement Generation Date  : 16-Nov-2026 03:06:52 PM", "Statement Period  : 2025-11-16 TO 2026-11-16",
+    "Account No.  : 01700000000", "Last KYC Status  : CS ACCEPTED", "Sl.  Txn Date Time  Txn ID  Txn Type  Txn with  Dr/Cr  Amount  Balance",
+    "1  05-Oct-2026 10:00:00 AM  74AAAAA1  P2P  01700000001  CREDIT  3,000.00  3,050.00 bKash",
+    "This is a system generated statement and requires no signature", "Contact : info@nagad.com.bd | nagad.com.bd | 16167"];
+  assert.equal(T.detectProvider(nagad, { producer: "iText 7.2.3" }).id, "nagad");
+});
