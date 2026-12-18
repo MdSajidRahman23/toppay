@@ -148,3 +148,34 @@ test("a Nagad statement whose rows mention bKash is still a Nagad statement", ()
     "This is a system generated statement and requires no signature", "Contact : info@nagad.com.bd | nagad.com.bd | 16167"];
   assert.equal(T.detectProvider(nagad, { producer: "iText 7.2.3" }).id, "nagad");
 });
+
+
+/* Real case (17 Dec): MD MEHERAB ALI's "bKash statement" opened with the CUSTOMER's number (01745600635) although the account
+   number printed inside is 01759791305. A genuine bKash statement opens only with its own account number -> fake. */
+const MEHERAB = ["bKash Statement", "MD MEHERAB ALI", "bKash Account Number: 01759791305", "User Type: Customer",
+  "Statement Period: 03 May 2026 to 30 Oct 2026", "Issue Date: 31 Oct 2026 05:11 PM", "Overview", "Total Out: 14,550.65", "Total In: 14,551.00",
+  "Date & Time  Transaction Type  Transaction Details  Out  In  Charge/Fee  Balance", "04-May-26 09:16:46 AM  Cash In  01357173202 / TRX ID: DE49S4C8KR  400.00  404.72"];
+const meh = (unlockedWith) => T.analyze({ lines: MEHERAB, structuredRows: [], meta: { unlockedWith, author: "bKash Limited", producer: "OpenPDF 1.3.32", fontNames: [] },
+  customerName: "Md. Meherab Ali", appDate: "2026-12-17", phones: { customer: "01745600635", guarantor: "01962597804" }, lang: "en" });
+
+test("bKash PDF that opened with a number that is NOT its own account number is a hard tamper flag", () => {
+  const a = meh("01745600635");
+  assert.equal(a.provider.id, "bkash");
+  assert.equal(a.accountNo, "01759791305");
+  assert.equal(a.passwordCheck.ok, false);
+  const t = a.signals.find((x) => x.tamper && /opened with 01745600635/.test(x.text));
+  assert.ok(t && /FAKE/.test(t.text));
+});
+test("bKash PDF that opened with its own account number is fine", () => {
+  const a = meh("01759791305");
+  assert.equal(a.passwordCheck.ok, true);
+  assert.ok(!a.signals.some((x) => x.tamper && /opened with/.test(x.text)));
+  assert.equal(meh("").passwordCheck, null);                   // not locked -> nothing to compare
+  assert.equal(meh("+8801759791305").passwordCheck.ok, true);   // any way of writing the same number
+});
+test("bKash statement in the CUSTOMER's name but account number is not the customer's number -> RETURN stm.31", () => {
+  const a = meh("01745600635");
+  assert.equal(a.holderCheck.status, "ok_customer");
+  assert.equal(a.accountCheck.status, "holder_number_mismatch");
+  assert.equal(a.accountCheck.returnTid, "stm.31");
+});

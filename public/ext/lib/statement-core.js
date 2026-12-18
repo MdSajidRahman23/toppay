@@ -1430,6 +1430,25 @@
     };
   }
 
+  // A genuine bKash statement is locked with its OWN account number as the password. If the file opened with a different
+  // number (the customer's), the account number printed inside is not the number it was locked with -> re-created / re-locked file.
+  function checkPasswordMatch(meta, accountNo, lang, provider) {
+    const en = lang === "en";
+    const last10 = (v) => String(v || "").replace(/\D/g, "").slice(-10);
+    const pw = last10(meta && meta.unlockedWith), acc = last10(accountNo);
+    if (!provider || provider.id !== "bkash" || pw.length < 10 || acc.length < 10) return null;   // no phone-number password -> nothing to compare
+    if (pw === acc) {
+      return { ok: true, text: en ? `✅ The PDF opened with its own account number (${accountNo}).` : `✅ PDF নিজের account number (${accountNo}) দিয়েই খুলেছে।` };
+    }
+    return {
+      ok: false,
+      tamper: true,
+      text: en
+        ? `❌ This PDF opened with ${meta.unlockedWith}, but the account number printed inside is ${accountNo}. A genuine bKash statement opens ONLY with its own account number, so this file was re-created / re-locked. FAKE.`
+        : `❌ এই PDF ${meta.unlockedWith} নম্বর দিয়ে খুলেছে, অথচ ভেতরে account number ${accountNo}। আসল bKash statement শুধু তার নিজের account number দিয়েই খোলে — তাই এই ফাইল নতুন করে বানানো / আবার lock করা। ভুয়া।`,
+    };
+  }
+
   function evaluateHolder(holder, customerName, guarantorName, guarantorRelation, provider, relationCheck, lang, opts) {
     const en = lang === "en";
     const isFull = !provider || provider.id === "bkash" || provider.id === "nagad";
@@ -1563,7 +1582,14 @@
       : null;
     const nagadHeaderSeen = Boolean(parsed.nagad && parsed.nagad.headerSeen);
     const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang, { nagadHeaderSeen });
-    const accountNo = (parsed.nagad && parsed.nagad.accountNo) || "";
+    let accountNo = (parsed.nagad && parsed.nagad.accountNo) || "";
+    if (!accountNo && provider.id === "bkash") {
+      for (const l of lines.slice(0, 30)) {
+        const m = /bKash\s*Account\s*Number\s*:?\s*(\+?(?:88)?0?1\d{9})/i.exec(toAscii(l));
+        if (m) { accountNo = m[1]; break; }
+      }
+    }
+    const passwordCheck = checkPasswordMatch(input.meta, accountNo, lang, provider);
     const accountCheck = checkAccountNumber(accountNo, input.phones, lang, holderCheck.status);
     const forbiddenHits = isFull ? scanBkashKeywords(lines) : [];
 
@@ -1583,7 +1609,9 @@
       sop,
       balance: bal,
       integrity,
-      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang, integrity),
+      passwordCheck,
+      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang, integrity)
+        .concat(passwordCheck ? [{ level: passwordCheck.ok ? "ok" : "warn", tamper: passwordCheck.ok ? undefined : true, text: passwordCheck.text }] : []),
     };
   }
 
@@ -1607,6 +1635,7 @@
     findHolderName,
     evaluateHolder,
     checkAccountNumber,
+    checkPasswordMatch,
     scanBkashKeywords,
     detectProvider,
     analyze,
