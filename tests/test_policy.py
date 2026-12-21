@@ -56,12 +56,12 @@ def test_admin_changes_age_limits(client, admin):
     assert any(k.startswith("g_age") or "guarantor_age" in k for k in keys(evaluate_application({**BASE, "guarantor_age": 23})))
 
 
-def test_high_mrp_and_fast_track_and_first_blood_are_editable(client, admin):
+def test_high_mrp_and_first_blood_are_editable_but_fast_track_is_removed(client, admin):
     d = {"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_1_month": 7000, "tx_3_month": 16000, "down_payment_pct": 0}
     client.put("/api/admin/policy", json={"values": {"high_mrp": 70000}}, headers=admin)
     assert "tx3_15k" not in keys(evaluate_application({**d, "tx_3_month": 1000}))        # 60,000 is no longer "high"
-    client.put("/api/admin/policy", json={"values": {"fast_track_tx": 8000}}, headers=admin)
-    assert not evaluate_application(d)["fast_track"]
+    assert client.put("/api/admin/policy", json={"values": {"fast_track_tx": 8000}}, headers=admin).status_code == 400
+    assert "fast_track" not in evaluate_application(d)
     client.put("/api/admin/policy", json={"values": {"first_blood": ["father"]}}, headers=admin)
     out = evaluate_application({**BASE, "name_mismatch": True, "guarantor_relation": "mother"})
     assert "g_not_family" in keys(out)

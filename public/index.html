@@ -102,18 +102,28 @@
           </label>
           <label data-show="stmt">সবচেয়ে ভালো ১ মাসের লেনদেন (Cash-in + Cash-out মিলিয়ে)
             <input type="number" name="tx_1_month" min="0" inputmode="numeric" />
-            <small>Debit + Credit (Cash-in + Cash-out) যোগ করে। গত ৩ মাসের যেকোনো ১ মাসে ২,০০০+ লাগবে (৬,০০০+ হলে Fast-Track)। আবেদনের আগের শেষ ৭ দিন বাদে।</small>
+            <small>Debit + Credit (Cash-in + Cash-out) একসঙ্গে যোগ করে। সম্পূর্ণ Calendar Month-এ পর্যাপ্ত লেনদেন থাকতে হবে। চলতি মাসের ১ তারিখ থেকে আবেদনের দিন পর্যন্ত combined transaction-ও threshold পূরণ করলে গ্রহণযোগ্য। Admin policy-র tolerance প্রযোজ্য। High-MRP-তে আলাদা নিয়ম প্রযোজ্য।</small>
           </label>
           <label data-show="stmt">৩ মাসের মোট (Cash-in + Cash-out যোগ করে)
             <input type="number" name="tx_3_month" min="0" inputmode="numeric" />
             <small>শুধু MRP ৫০,০০০+ হলে লাগে</small>
           </label>
-          <label data-show="stmt">Statement কত মাস কভার করে?
+          <label data-show="stmt">সম্পূর্ণ Calendar Month কতটি কভার করেছে?
+            <select name="stmt_calendar_months_covered">
+              <option value="">—</option><option value="0">০ (কোনো সম্পূর্ণ মাস নয়)</option><option value="1">১ মাস</option><option value="2">২ মাস</option><option value="3">৩ মাস</option>
+            </select>
+            <small>স্টেটমেন্টের period দেখে নির্বাচন করুন।</small>
+          </label>
+          <label class="check" data-show="stmt"><input type="checkbox" name="stmt_current_month_partial" /> চলতি মাসের ১ তারিখ থেকে আবেদনের দিন পর্যন্ত আংশিক statement</label>
+          <label data-show="stmt">চলতি মাসের combined Debit + Credit (টাকা)
+            <input type="number" name="stmt_current_month_tx" min="0" inputmode="numeric" />
+          </label>
+          <label data-show="stmt">High-MRP-এর জন্য Statement কত মাস কভার করে?
             <select name="stmt_months_covered">
               <option value="">—</option><option value="3">৩ মাস (ঠিক আছে)</option>
               <option value="2">২ মাস</option><option value="1">১ মাস</option><option value="0">০ (নেই)</option>
             </select>
-            <small>Statement tab থেকে নিজে থেকেও বসতে পারে</small>
+            <small>শুধু MRP ৫০,০০০ বা বেশি হলে High-MRP নিয়মে ব্যবহৃত হবে। Statement tab থেকে নিজে থেকেও বসতে পারে।</small>
           </label>
         </div>
         <p class="note ok hidden" data-show="waived">✅ Down payment যথেষ্ট — এই ক্ষেত্রে <b>statement লাগবে না</b> (SOP ১০ ডিসেম্বর)। Statement-এর ঘর তাই লুকানো আছে।</p>
@@ -296,7 +306,6 @@
       <div id="result" class="hidden">
         <div id="badge" class="badge"></div>
         <div id="ignoreBox" class="ignorebox hidden"></div>
-        <div id="fast" class="callout fast hidden"></div>
 
         <div id="missingBox" class="card hidden"><h3>❓ আরো তথ্য লাগবে</h3><ul id="missing"></ul></div>
         <div id="rejectsBox" class="card hidden"><h3>⛔ Reject-এর কারণ</h3><ul id="rejects"></ul></div>
@@ -377,6 +386,9 @@
         <label>Guarantor-এর mobile (bKash password)
           <input type="text" id="stGph" inputmode="numeric" autocomplete="off" placeholder="01XXXXXXXXX" />
         </label>
+        <label>Statement holder-এর বয়স (বিশেষত বাবার স্টেটমেন্ট হলে)
+          <input type="number" id="stHolderAge" min="1" max="120" placeholder="NID অনুযায়ী বয়স" />
+        </label>
         <label>Customer NID পিতার নাম (Father/Brother/Sister যাচাই)
           <input type="text" id="stCustFather" autocomplete="off" placeholder="ঐচ্ছিক — সম্পর্ক যাচাইয়ে" />
         </label>
@@ -441,7 +453,7 @@
       </div>
       <p id="polStatus" class="muted"></p>
       <details><summary>🕘 শেষ বদলগুলো</summary><div id="polLog" class="muted"></div></details>
-      <p class="muted">⚠️ Template-এর লেখায় সংখ্যা সরাসরি লেখা থাকলে সেটা নিজে বদলাবে না। তাই লেখায় {g_age_min} {g_age_max} {c_age_min} {c_age_max} {min_tx} {fast_tx} {high_mrp} {dp_pct} {months} ব্যবহার করুন।</p>
+      <p class="muted">⚠️ Template-এর লেখায় সংখ্যা সরাসরি লেখা থাকলে সেটা নিজে বদলাবে না। তাই লেখায় {g_age_min} {g_age_max} {c_age_min} {c_age_max} {min_tx} {high_mrp} {dp_pct} {months} ব্যবহার করুন।</p>
     </div>
     <div class="card">
       <h2>Template edit</h2>

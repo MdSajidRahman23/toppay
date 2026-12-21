@@ -110,7 +110,9 @@
     let images = 0, chars = 0;
     const fontIds = new Set();
     const realFonts = extractRawBaseFonts(bytes);
-    const textOps = []; // per page: how the text is drawn (Td = original generator, Tm = rewritten by an editor)
+    const textOps = []; // per page operator diagnostics
+    const textItemsByPage = [];
+    const fontNamesByPage = [];
 
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
@@ -128,21 +130,25 @@
         textOps.push({ page: p, bt, td, tm });
       } catch { /* optional */ }
 
+      textItemsByPage.push(tc.items.filter((it) => it.str && it.str.trim()).length);
+      const pageFonts = new Set();
       tc.items.forEach((it) => {
         chars += (it.str || "").length;
         if (it.fontName) {
           fontIds.add(it.fontName);
           const resolved = resolveFontObjectName(page, it.fontName);
-          if (resolved) realFonts.add(resolved);
+          if (resolved) { realFonts.add(resolved); pageFonts.add(resolved); }
+          else pageFonts.add(String(it.fontName));
         }
       });
 
+      fontNamesByPage.push([...pageFonts]);
       const pageRows = itemsToRows(tc.items, 2.8);
       pageRows.forEach((r) => {
         structuredRows.push({
           page: p,
           y: r.y,
-          parts: r.parts.map((pt) => ({ x: pt.x, s: pt.s })),
+          parts: r.parts.map((pt) => ({ x: pt.x, s: pt.s, fontName: pt.fontName || "" })),
           text: r.parts.map((pt) => pt.s).join("  ").replace(/\s{3,}/g, "  ").trim(),
         });
       });
@@ -164,6 +170,8 @@
       fonts: fontIds.size,
       fontNames: [...realFonts],
       textOps,
+      textItemsByPage,
+      fontNamesByPage,
       textChars: chars,
       unlockedWith: used || "",
       isEncrypted: Boolean(used),

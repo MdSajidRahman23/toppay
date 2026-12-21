@@ -1,6 +1,6 @@
 from conftest import login
 
-BASE = {"customer_age": 30, "profession": "job_holder", "mrp": 40000, "tx_1_month": 5000}
+BASE = {"customer_age": 30, "profession": "job_holder", "mrp": 40000, "tx_1_month": 5000, "stmt_calendar_months_covered": 1}
 
 
 def post(client, h, data=None, manual=(), dismissed=()):
@@ -17,7 +17,7 @@ def test_check_needs_login(client):
 def test_response_shape_is_the_v2_contract(client, user):
     out = post(client, user)
     assert out["api_version"] == 2 and out["status"] == "APPROVED"
-    assert set(out) >= {"status", "status_detail", "reasons", "passed", "notes", "missing", "fast_track", "fast_track_msg", "context", "data"}
+    assert set(out) >= {"status", "status_detail", "reasons", "passed", "notes", "missing", "context", "data"}
     assert out["context"]["m3"]
 
 
@@ -25,8 +25,8 @@ def test_automatic_reason_has_resolved_text_and_rule(client, user):
     out = post(client, user, {"tx_1_month": 1000})
     r = next(x for x in out["reasons"] if x["id"] == "tx_month")
     assert r["source"] == "auto" and r["kind"] == "return" and r["tid"] == "stm.04" and not r["dismissed"]
-    assert "{m3}" not in r["text"] and "মিলিয়ে ২০০০ টাকা" in r["text"]   # owner wording (13 Dec): no month placeholder
-    assert "যেকোনো ১ মাসে" in r["text"] and r["why"]
+    assert "{m3}" not in r["text"] and "মিলিয়ে কমপক্ষে 2,000 টাকা" in r["text"]
+    assert "৳60 tolerance" in r["text"] and r["why"]
 
 
 def test_manual_reject_forces_rejected(client, user):
@@ -64,7 +64,7 @@ def test_unknown_hidden_and_duplicate_manual_templates_are_ignored(client, admin
 def test_months_placeholder_is_filled_in_manual_picker_templates(client, user):
     out = post(client, user, manual=["stm.01"])
     m = next(x for x in out["reasons"] if x["id"] == "manual:stm.01")
-    assert "{m3}" not in m["text"] and "{m3}" in m["template"]
+    assert "{m3}" not in m["text"] and "গত ৩ মাস" in m["text"]
 
 
 def test_unknown_placeholders_stay_for_the_browser_to_fill(client, user):
@@ -79,9 +79,10 @@ def test_not_served_reject_params_resolved(client, user):
     assert r["text"] == "Customer is in a NOT SERVED category: Lawyer."
 
 
-def test_internal_notes_never_become_bp_text(client, user):
+def test_fast_track_fields_are_removed_but_down_payment_call_note_remains(client, user):
     out = post(client, user, {"repeat_customer": True, "down_payment_pct": 40, "tx_1_month": 7000})
-    assert out["fast_track"] and out["notes"]
+    assert "fast_track" not in out and "fast_track_msg" not in out
+    assert any("short call" in n for n in out["notes"])
     for r in out["reasons"]:
         assert not r["text"] or "Fast-Track" not in r["text"]
 

@@ -54,7 +54,44 @@
   async function stopAll() {
     chrome.runtime.sendMessage({ target: "offscreen", type: "stop" }).catch(() => {});
     broadcast({ type: "tp-alert-hide" });
-    try { chrome.notifications.clear("tp-alert", () => { void chrome.runtime.lastError; }); } catch (e) { /* ignore */ }
+    try {
+      chrome.notifications.clear("tp-alert", () => { void chrome.runtime.lastError; });
+      chrome.notifications.clear("tp-alert-stale", () => { void chrome.runtime.lastError; });
+    } catch (e) { /* ignore */ }
+  }
+
+  async function manualStop() {
+    const state = await sessGet(["tpStaleActive", "tpStaleMuted"]);
+    if (state.tpStaleActive) await sessSet({ tpStaleMuted: true });
+    await stopAll();
+  }
+
+  async function onStaleState(msg) {
+    const s = await syncGet();
+    const keys = [...new Set((Array.isArray(msg.staleKeys) ? msg.staleKeys : []).filter((x) => typeof x === "string" && x.length < 120))].sort();
+    const active = keys.length > 0;
+    const prev = await sessGet(["tpStaleKeys", "tpStaleActive", "tpStaleMuted"]);
+    if (!active) {
+      if (prev.tpStaleActive) await stopAll();
+      await sessSet({ tpStaleKeys: [], tpStaleActive: false, tpStaleMuted: false });
+      return;
+    }
+    const hadNewStaleCase = keys.some((key) => !(prev.tpStaleKeys || []).includes(key));
+    const muted = Boolean(prev.tpStaleMuted && !hadNewStaleCase);
+    await sessSet({ tpStaleKeys: keys, tpStaleActive: true, tpStaleMuted: muted });
+    if (!s.enabled || muted) return;
+    if (!prev.tpStaleActive || (hadNewStaleCase && prev.tpStaleMuted)) {
+      startBeep("stale", 0);
+      if (s.notify) {
+        try {
+          chrome.notifications.create("tp-alert-stale", { type: "basic", iconUrl: "icons/icon128.png",
+            title: "TopPay: Stale Pending cases", message: keys.length + " case(s) are older than 8 minutes. Stop the alarm after review.",
+            priority: 2, requireInteraction: true }, () => { void chrome.runtime.lastError; });
+        } catch (e) { /* notifications are optional */ }
+      }
+    }
+    // Re-broadcast even if the same keys remain: a refreshed/new portal tab needs the persistent banner.
+    broadcast({ type: "tp-alert-show", kinds: ["stale"], counts: { stale: keys.length }, seconds: 0 });
   }
 
   async function onFound(msg) {
@@ -68,9 +105,13 @@
     const now = Date.now();
     if (tpLast && tpLast.sig === sig && now - tpLast.ts < 6000) return; // same alert from two scanners
     await sessSet({ tpLast: { sig, ts: now } });
+    const staleState = await sessGet(["tpStaleActive", "tpStaleMuted"]);
+    const staleAlarmActive = Boolean(staleState.tpStaleActive && !staleState.tpStaleMuted);
     const beepKind = kinds.includes("new") && kinds.includes("return") ? "both" : kinds.includes("return") ? "return" : "new";
-    startBeep(beepKind, s.duration);
-    broadcast({ type: "tp-alert-show", kinds, counts, seconds: s.duration });
+    // A new/return event must never replace the persistent 8-minute stale alarm.
+    if (!staleAlarmActive) startBeep(beepKind, s.duration);
+    broadcast({ type: "tp-alert-show", kinds: staleAlarmActive ? [...kinds, "stale"] : kinds, counts,
+      seconds: staleAlarmActive ? 0 : s.duration });
     if (s.notify) notify(kinds, counts);
   }
 
@@ -89,7 +130,7 @@
   }
   try {
     chrome.notifications.onClicked.addListener((id) => {
-      if (id === "tp-alert") { openList(); chrome.notifications.clear(id, () => { void chrome.runtime.lastError; }); stopAll(); }
+      if (id === "tp-alert" || id === "tp-alert-stale") { openList(); chrome.notifications.clear(id, () => { void chrome.runtime.lastError; }); manualStop(); }
     });
   } catch (e) { /* ignore */ }
 
@@ -126,7 +167,20 @@
 
   chrome.tabs.onUpdated.addListener((_id, ch) => { if (ch.url || ch.status === "complete") manageSoon(); });
   chrome.tabs.onRemoved.addListener(manageSoon);
-  chrome.storage.onChanged.addListener((_c, area) => { if (area === "sync") manageSoon(); });
+  chrome.storage.onChanged.addListener((_c, area) => {
+    if (area !== "sync") return;
+    manageSoon();
+    // Turning alerts back ON while stale cases remain must restore the persistent alarm.
+    if (_c.enabled && _c.enabled.newValue === true) {
+      sessGet(["tpStaleActive", "tpStaleMuted", "tpStaleKeys"]).then(async (state) => {
+        if (!state.tpStaleActive || !(state.tpStaleKeys || []).length) return;
+        await sessSet({ tpStaleMuted: false });
+        startBeep("stale", 0);
+        const keys = state.tpStaleKeys || [];
+        broadcast({ type: "tp-alert-show", kinds: ["stale"], counts: { stale: keys.length }, seconds: 0 });
+      });
+    }
+  });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.target === "offscreen" || typeof msg.type !== "string" || msg.type.indexOf("tp-alert") !== 0) return;
@@ -135,7 +189,9 @@
       startBeep("new", secs);
       broadcast({ type: "tp-alert-show", kinds: ["test"], counts: {}, seconds: secs });
     } else if (msg.type === "tp-alert-stop") {
-      stopAll();
+      manualStop();
+    } else if (msg.type === "tp-alert-stale-state") {
+      onStaleState(msg);
     } else if (msg.type === "tp-alert-found") {
       onFound(msg);
     } else if (msg.type === "tp-alert-open-list") {
@@ -169,7 +225,8 @@
   async function reinject() {
     try {
       (await portalTabs()).forEach((t) => {
-        chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["alert.js"] }).catch(() => {});
+        // Existing tabs need the timestamp helper as well as alert.js after an extension update.
+        chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["lib/alert-time.js", "alert.js"] }).catch(() => {});
       });
     } catch (e) { /* ignore */ }
   }

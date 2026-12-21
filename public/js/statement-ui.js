@@ -3,6 +3,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   let app = null;
+  let manualNameSelectionStatus = "not_tested";
 
   const fmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
   function el(tag, cls, text) {
@@ -16,7 +17,8 @@
   function reset() {
     if (!$("stOut")) return;
     $("stOut").innerHTML = "";
-    ["stCust", "stGuar", "stRel", "stApp", "stCph", "stGph", "stCustFather", "stCustMother", "stGuarFather", "stGuarMother", "stGuarHusband", "stSpouseProof", "stFile"].forEach((i) => { if ($(i)) $(i).value = ""; });
+    ["stCust", "stGuar", "stRel", "stApp", "stCph", "stGph", "stHolderAge", "stCustFather", "stCustMother", "stGuarFather", "stGuarMother", "stGuarHusband", "stSpouseProof", "stFile"].forEach((i) => { if ($(i)) $(i).value = ""; });
+    manualNameSelectionStatus = "not_tested";
     status("");
   }
 
@@ -36,6 +38,26 @@
     }
 
     card.appendChild(el("p", a.holderCheck.returnTid ? "sig high" : "", a.holderCheck.text));
+    if (a.accountCheck && a.accountCheck.text && a.accountCheck.ok !== null) {
+      card.appendChild(el("p", a.accountCheck.ok === false ? "sig high" : "sig ok", a.accountCheck.text));
+    }
+    if (a.passwordCheck && a.passwordCheck.text) {
+      card.appendChild(el("p", a.passwordCheck.ok ? "sig ok" : "sig high", a.passwordCheck.text));
+    }
+    if ((a.signals || []).some((x) => x && x.reviewRequired)) {
+      card.appendChild(el("p", "warn", "🔎 একাধিক forensic signal পাওয়া গেছে — manual reviewer confirmation প্রয়োজন; এটি একা automatic Reject নয়।"));
+    }
+    let manualNameSelect = null;
+    if (a.provider && a.provider.id === "bkash") {
+      card.appendChild(el("p", "warn", "🖱️ Manual Name Check: PDF viewer-এ ৪–৫টি আলাদা transaction-এর নাম/প্রাপক অংশে mouse দিয়ে drag করে select ও copy করার চেষ্টা করুন। শুধু select না হওয়া automatic Reject নয়; PDF.js text extraction এই mouse test নয়।"));
+      manualNameSelect = el("select", "input");
+      [["not_tested", "এখনো পরীক্ষা হয়নি"], ["four_or_more", "৪–৫টি name portion select হয়েছে"], ["fewer_than_four", "৪টির কম name portion select হয়েছে — সন্দেহজনক"]].forEach(([value, label]) => {
+        const op = el("option", "", label); op.value = value; manualNameSelect.appendChild(op);
+      });
+      manualNameSelect.value = manualNameSelectionStatus;
+      manualNameSelect.addEventListener("change", () => { manualNameSelectionStatus = manualNameSelect.value; });
+      card.appendChild(manualNameSelect);
+    }
     if (a.holderCheck.status === "ok_customer") {
       card.appendChild(el("p", "sig ok", "📞 Customer Statement মিলেছে — Guarantor-কে শুধু Missed Call দিলেই হবে।"));
     }
@@ -64,7 +86,8 @@
       card.appendChild(el("p", "", "ℹ️ গত ৩ মাসে প্রয়োজনীয় লেনদেন নেই, তাই চলতি মাসও গোনা হয়েছে (আবেদনের আগের দিনগুলোসহ)।"));
     }
 
-    card.appendChild(el("p", "", `📌 MRP < ৳৫০,০০০ হলে (যেকোনো ১ মাসে Debit + Credit (Cash-in + Cash-out) মিলিয়ে ≥ ৳২,০০০): সেরা মাস ৳${fmt(a.sop.best)} — ${a.sop.passMin ? "✅ পাস (মাঝের মাসে লেনদেন না থাকলেও চলবে)" : "❌ পাস হয়নি"}${a.sop.passFast ? " · ⚡ ৬,০০০+ (Fast-track)" : ""}`));
+    card.appendChild(el("p", "", `📌 MRP < ৳৫০,০০০: কমপক্ষে ১টি সম্পূর্ণ Calendar Month, অথবা চলতি মাসের ১ তারিখ থেকে আজ পর্যন্ত পর্যাপ্ত combined Debit + Credit। সেরা মাস ৳${fmt(a.sop.best)} — ${a.sop.passMin ? "✅ threshold পাস" : "❌ threshold পাস হয়নি"}`));
+    if (a.sop.currentMonthPartial) card.appendChild(el("p", "", `চলতি মাসের ১ তারিখ থেকে আবেদনের দিন পর্যন্ত combined transaction: ৳${fmt(a.sop.currentMonthTx)}; threshold ৳${fmt(a.sop.minMonthTx || 2000)} এবং tolerance ৳${fmt(a.sop.moneyTolerance || 60)}।`));
     card.appendChild(el("p", "", `📌 MRP ≥ ৳৫০,০০০ হলে (৩ মাসের মোট Cash-in + Cash-out ≥ ৳১৫,০০০): ৩ মাসের মোট ৳${fmt(a.sop.total3)} — ${a.sop.passHighMrp15k ? "✅ ১৫,০০০+ পাস" : "❌ ১৫,০০০ হয়নি"}${a.sop.passHighMrpExempt30k ? " · ⭐ ৩০,০০০+ (Job ID/License ছাড়)" : ""} · স্টেটমেন্ট কভার: ${a.sop.covered}/৩ মাস`));
 
     card.appendChild(el("h4", "", a.isFullCheck ? "Authenticity ও ফন্ট যাচাই (bKash / Nagad)" : "Bank Statement নোট"));
@@ -79,6 +102,13 @@
         tx_1_month: Math.round(a.sop.best),
         tx_3_month: Math.round(a.sop.total3),
         stmt_months_covered: a.sop.covered,
+        stmt_calendar_months_covered: a.sop.calendarMonthsCovered,
+        stmt_current_month_partial: a.sop.currentMonthPartial,
+        stmt_current_month_tx: Math.round(a.sop.currentMonthTx || 0),
+        stmt_holder_relation: a.statementHolderRelation || "",
+        stmt_holder_age: Number($("stHolderAge") && $("stHolderAge").value) || null,
+        stmt_manual_name_selection: manualNameSelectionStatus,
+        stmt_forensic_review: (a.signals || []).some((x) => x && x.reviewRequired === true),
       };
       fields.name_mismatch = a.holderCheck.status === "ok_guarantor_fb";
       if (fields.name_mismatch) {
@@ -89,6 +119,8 @@
       if (a.forbiddenHits && a.forbiddenHits.length > 0) {
         a.forbiddenHits.forEach((hit) => app.addManual(hit.tid || "adr.11", "action"));
       }
+      if (a.passwordCheck && a.passwordCheck.tamper) app.addManual("rej.25", "reject");
+      if (a.accountCheck && a.accountCheck.returnTid) app.addManual(a.accountCheck.returnTid, "return");
       if (a.holderCheck.returnTid) {
         app.addManual(a.holderCheck.returnTid, "return");
       } else if (a.relationCheck && a.relationCheck.returnTid) {
@@ -116,12 +148,11 @@
       const p = app.policy();
       const cfg = {
         minMonth: p.min_month_tx,
-        fastTrack: p.fast_track_tx,
         highMrp: p.high_mrp,
         highMrpTx3: p.high_mrp_tx3,
         tx3Exempt: p.tx3_exempt,
         tolerance: p.money_tolerance,
-        months: p.statement_months,
+        months: 3, // retain the three-month calculation window for High-MRP; standard period is checked by calendar coverage
         excludeLastDays: p.exclude_last_days,
       };
       const a = root.TPStmt.analyze({
@@ -130,6 +161,8 @@
         meta,
         customerName: $("stCust").value.trim(),
         guarantorName: $("stGuar") ? $("stGuar").value.trim() : "",
+        phones: { customer: $("stCph").value.trim(), guarantor: $("stGph") ? $("stGph").value.trim() : "" },
+        statementHolderAge: Number($("stHolderAge") && $("stHolderAge").value) || null,
         guarantorRelation: $("stRel") ? $("stRel").value : "",
         customerFather: $("stCustFather") ? $("stCustFather").value.trim() : "",
         customerMother: $("stCustMother") ? $("stCustMother").value.trim() : "",
@@ -156,7 +189,7 @@
       if ($("stFile").files && $("stFile").files[0]) run();
     });
     if (root.TPStmtInitData && typeof root.TPStmtInitData === "object") {
-      ["stCust", "stGuar", "stRel", "stCph", "stGph"].forEach((k) => {
+      ["stCust", "stGuar", "stRel", "stCph", "stGph", "stHolderAge"].forEach((k) => {
         if (root.TPStmtInitData[k] && $(k)) $(k).value = root.TPStmtInitData[k];
       });
     }

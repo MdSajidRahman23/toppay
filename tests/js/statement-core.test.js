@@ -36,37 +36,38 @@ const LINES = [
 test("rows, direction from balance, SOP month rule (days before the application are counted)", () => {
   const { rows } = T.parseRows(LINES);
   assert.equal(rows.length, 7);
-  const s = T.sopCheck(rows, "2026-11-15");
+  const s = T.sopCheck(rows, "2026-11-15", {}, ["Statement Period: 01 Aug 2026 to 31 Oct 2026"]);
   assert.deepEqual(s.months.map((m) => m.month), ["2026-08", "2026-09", "2026-10"]);
   assert.equal(s.months[0].in, 3000);
   assert.equal(s.best, 4000);            // Nov 2026 rule: Debit + Credit (cash-in + cash-out) of the month are added
   assert.equal(s.total3Prev, 3000 + 1000 + 2500 + 500 + 1950 + 800);
-  assert.ok(s.passMin); assert.ok(!s.passFast);
+  assert.ok(s.passMin); assert.equal(Object.prototype.hasOwnProperty.call(s, "passFast"), false);
   assert.equal(s.covered, 3);
 });
 
-test("tolerance: 1,940 passes, 1,900 fails; fast-track with tolerance", () => {
+test("tolerance: 1,940 passes and 1,900 fails; no Fast-Track tier", () => {
   const mk = (v) => [{ date: "2026-09-01", in: v, out: 0, balance: null }];
-  assert.ok(T.sopCheck(mk(1940), "2026-11-15").passMin);
-  assert.ok(!T.sopCheck(mk(1900), "2026-11-15").passMin);
-  assert.ok(T.sopCheck(mk(5940), "2026-11-15").passFast);
-  assert.ok(!T.sopCheck(mk(5900), "2026-11-15").passFast);
+  const period = ["Statement Period: 01 Sep 2026 to 30 Sep 2026"];
+  assert.ok(T.sopCheck(mk(1940), "2026-11-15", {}, period).passMin);
+  assert.ok(!T.sopCheck(mk(1900), "2026-11-15", {}, period).passMin);
+  assert.equal(Object.prototype.hasOwnProperty.call(T.sopCheck(mk(5940), "2026-11-15", {}, period), "passFast"), false);
 });
 
 test("owner rule (13 Dec): the days right before the application ARE counted", () => {
   const rows = [{ date: "2026-10-28", in: 5000, out: 0, balance: null }, { date: "2026-10-20", in: 100, out: 0, balance: null }];
-  assert.equal(T.sopCheck(rows, "2026-11-03").best, 5100);     // nothing is excluded any more
+  assert.equal(T.sopCheck(rows, "2026-11-03", {}, ["Statement Period: 01 Oct 2026 to 31 Oct 2026"]).best, 5100);     // nothing is excluded any more
 });
 
-test("owner rule (13 Dec): the current month counts ONLY when the last 3 months fall short", () => {
-  const short = [{ date: "2026-09-10", in: 1500, out: 0, balance: null }, { date: "2026-11-02", in: 2500, out: 0, balance: null }];
-  const a = T.sopCheck(short, "2026-11-03");
+test("current month-to-date qualifies when it independently reaches the combined threshold", () => {
+  const rows = [{ date: "2026-09-10", in: 1500, out: 0, balance: null }, { date: "2026-11-02", in: 2500, out: 0, balance: null }];
+  const a = T.sopCheck(rows, "2026-11-03", {}, ["Statement Period: 01 Sep 2026 to 03 Nov 2026"]);
   assert.equal(a.best, 2500); assert.ok(a.usedCurrentForBest); assert.ok(a.passMin);
   const enough = [{ date: "2026-10-10", in: 2500, out: 0, balance: null }, { date: "2026-11-02", in: 9000, out: 0, balance: null }];
-  const b = T.sopCheck(enough, "2026-11-03");
-  assert.equal(b.best, 2500); assert.ok(!b.usedCurrentForBest);   // the 3 months are enough: current month not used
+  const b = T.sopCheck(enough, "2026-11-03", {}, ["Statement Period: 01 Oct 2026 to 03 Nov 2026"]);
+  assert.equal(b.best, 9000); assert.ok(b.usedCurrentForBest); // a qualifying current month is considered even when a prior month also qualifies
   const none = [{ date: "2026-09-10", in: 500, out: 0, balance: null }, { date: "2026-11-02", in: 600, out: 0, balance: null }];
-  assert.ok(!T.sopCheck(none, "2026-11-03").passMin);              // even with the current month still below 2,000
+  const c = T.sopCheck(none, "2026-11-03", {}, ["Statement Period: 01 Sep 2026 to 03 Nov 2026"]);
+  assert.ok(!c.passMin); // current month remains below 2,000 threshold minus tolerance
 });
 
 test("balance arithmetic detects an altered balance", () => {
@@ -178,4 +179,72 @@ test("bKash statement in the CUSTOMER's name but account number is not the custo
   assert.equal(a.holderCheck.status, "ok_customer");
   assert.equal(a.accountCheck.status, "holder_number_mismatch");
   assert.equal(a.accountCheck.returnTid, "stm.31");
+});
+
+
+test("bKash combined forensic signals recommend review, not automatic tamper", () => {
+  const bk = { id: "bkash", verified: true, fullCheck: true };
+  const out = T.signals({ producer: "iLovePDF", creator: "bKash Limited", creationDate: "D:20261001100000", modDate: "D:20261005100000", fontNames: ["Arial"], textOps: [{td:1,tm:1},{td:0,tm:0}] }, [], null, bk, {isBkashLayout:true}, "en", null);
+  const combined = out.find((x) => x.forensicScore !== undefined);
+  assert.ok(combined && combined.reviewRequired);
+  assert.notEqual(combined.tamper, true);
+});
+
+test("first-blood / spouse statement account can match either application phone", () => {
+  const phones = { customer: "01711111111", guarantor: "01822222222" };
+  assert.equal(T.checkAccountNumber("01822222222", phones, "en", "ok_guarantor_fb").ok, true);
+  assert.equal(T.checkAccountNumber("01711111111", phones, "en", "ok_guarantor_fb").ok, true);
+  assert.equal(T.checkAccountNumber("01933333333", phones, "en", "ok_guarantor_fb").returnTid, "stm.31");
+  assert.equal(T.checkAccountNumber("01933333333", phones, "en", "return_father_overage").returnTid, "stm.31");
+  assert.equal(T.checkAccountNumber("01822222222", phones, "en", "ok_customer").returnTid, "stm.31");
+});
+
+test("bKash PDF.js text-layer extraction is informational, not mouse-selection or a fraud signal", () => {
+  const rows = [{text:"Date Cash Out Cash In Balance",parts:[{x:10,s:"Date"},{x:200,s:"Cash Out"},{x:260,s:"Cash In"},{x:400,s:"Balance"}]}];
+  for (let i=0;i<5;i++) rows.push({text:`0${i+1}-Oct-26 Cash In from agent`,parts:[{x:10,s:`0${i+1}-Oct-26`},{x:190,s:"Cash In from agent"},{x:400,s:"1,000.00"}]});
+  const p = T.probeBkashTextLayerRows(rows, {id:"bkash"});
+  assert.equal(p.status, "measured"); assert.equal(p.transactionRows, 5); assert.equal(p.extractedInFirstRows, 5);
+  const bk = { id: "bkash", verified: true, fullCheck: true };
+  const out = T.signals({ producer: "OpenPDF", creator: "bKash Limited", fontNames: ["Roboto-Regular"], textChars: 1200 }, [], null, bk, {isBkashLayout:true}, "en", null, {status:"measured",transactionRows:5,extractedDescriptionRows:5,checkedFirstRows:5,extractedInFirstRows:5});
+  const combined = out.find((x) => x.forensicScore !== undefined);
+  assert.ok(combined);
+  assert.equal(combined.forensicCategories.includes("transaction_description_text_layer_gap"), false);
+  assert.ok(combined.textLayerExtraction.note.includes("NOT a fraud signal"));
+});
+
+
+test("calendar coverage counts a completed current month on its last day", () => {
+  const rows = [{ date: "2026-11-02", in: 2100, out: 0, balance: null }];
+  const a = T.sopCheck(rows, "2026-11-30", {}, ["Statement Period: 01 Nov 2026 to 30 Nov 2026"]);
+  assert.equal(a.calendarMonthsCovered, 1);
+  assert.equal(a.currentMonthPartial, false);
+});
+
+test("current-month partial with sufficient combined amount qualifies; lower amount does not", () => {
+  const lines = ["Statement Period: 01 Dec 2026 to 20 Dec 2026"];
+  const enough = T.sopCheck([{ date: "2026-12-20", in: 1940, out: 0, balance: null }], "2026-12-20", {}, lines);
+  const low = T.sopCheck([{ date: "2026-12-20", in: 1939, out: 0, balance: null }], "2026-12-20", {}, lines);
+  assert.equal(enough.currentMonthPartial, true); assert.ok(enough.passMin);
+  assert.equal(low.currentMonthPartial, true); assert.ok(!low.passMin);
+});
+
+test("standard threshold ignores a high transaction total in a partially covered older month", () => {
+  const rows = [
+    {date:"2026-09-20", in:2200, out:0, balance:null},
+    {date:"2026-10-12", in:700, out:0, balance:null},
+    {date:"2026-10-25", in:800, out:0, balance:null},
+  ];
+  const a = T.sopCheck(rows, "2026-12-21", {}, ["Statement Period: 15 Sep 2026 to 31 Oct 2026"]);
+  assert.equal(a.calendarMonthsCovered, 1);
+  assert.equal(a.bestEligibleFullMonth, 1500);
+  assert.equal(a.best, 1500);
+  assert.equal(a.passMin, false);
+});
+
+test("standard threshold uses transaction total only from fully covered calendar months", () => {
+  const rows = [{date:"2026-10-12", in:1200, out:800, balance:null}];
+  const a = T.sopCheck(rows, "2026-12-21", {}, ["Statement Period: 01 Oct 2026 to 31 Oct 2026"]);
+  assert.equal(a.calendarMonthsCovered, 1);
+  assert.equal(a.best, 2000);
+  assert.equal(a.passMin, true);
 });

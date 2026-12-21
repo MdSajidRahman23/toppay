@@ -7,7 +7,6 @@
 
   const CONFIG = {
     minMonth: 2000,
-    fastTrack: 6000,
     highMrp: 50000,
     highMrpTx3: 15000,
     tx3Exempt: 30000,
@@ -833,6 +832,11 @@
     return d.toISOString().slice(0, 10);
   }
   function monthKey(isoDate) { return isoDate.slice(0, 7); }
+  function monthFirst(key) { return key + "-01"; }
+  function monthLast(key) {
+    const [y, m] = key.split("-").map(Number);
+    return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  }
   function prevMonths(appIso, n) {
     const validAppIso = /^\d{4}-\d{2}-\d{2}$/.test(String(appIso || ""))
       ? String(appIso)
@@ -901,19 +905,52 @@
       if (spanned > covered) covered = spanned;
     }
 
+    // Standard SOP: prior months count only when the PDF explicitly covers the whole calendar month.
+    // The current month is a deliberate partial-month exception (1st of month through the available date),
+    // and it qualifies only when its combined activity reaches the minimum threshold.
+    let calendarMonthsCovered = 0;
+    if (period) {
+      let y = Number(period.start.slice(0, 4)), m = Number(period.start.slice(5, 7));
+      const ey = Number(period.end.slice(0, 4)), em = Number(period.end.slice(5, 7));
+      for (let guard = 0; guard < 24 && (y < ey || (y === ey && m <= em)); guard++) {
+        const key = `${y}-${String(m).padStart(2, "0")}`;
+        if ((key !== curKey || period.end >= monthLast(key))
+            && period.start <= monthFirst(key) && period.end >= monthLast(key)) calendarMonthsCovered++;
+        m++; if (m === 13) { m = 1; y++; }
+      }
+    }
+    const currentMonthPartial = Boolean(period && period.start <= monthFirst(curKey)
+      && monthKey(period.end) === curKey && period.end <= safeAppIso && period.end < monthLast(curKey));
+
+    // Standard threshold can use only a calendar month fully covered by the PDF,
+    // or the explicit current-month-to-date exception. Do not count a high partial
+    // transaction total from an older, incomplete month.
+    const eligibleFullMonthTotals = list.filter((item) => {
+      if (!period) return false;
+      const key = item.month;
+      return period.start <= monthFirst(key) && period.end >= monthLast(key);
+    }).map((item) => item.in + item.out);
+    const bestEligibleFullMonth = Math.max(0, ...eligibleFullMonthTotals);
+    const bestStandard = Math.max(bestEligibleFullMonth, currentMonthPartial ? curTotal : 0);
+    const usedCurrentForStandard = currentMonthPartial && curTotal > bestEligibleFullMonth;
+
     return {
       months: list,
-      best,
+      best: bestStandard,
+      bestEligibleFullMonth,
+      eligibleFullMonthCount: eligibleFullMonthTotals.length,
       total3,
       activeMonths,
       covered,
       current,
       best3,
       total3Prev,
-      usedCurrentForBest,
+      usedCurrentForBest: usedCurrentForStandard,
       usedCurrentForTotal3,
-      passMin: best >= c.minMonth - c.tolerance,
-      passFast: best >= c.fastTrack - c.tolerance,
+      passMin: bestStandard >= c.minMonth - c.tolerance,
+      calendarMonthsCovered,
+      currentMonthPartial,
+      currentMonthTx: curTotal,
       passHighMrp15k: total3 >= c.highMrpTx3 - c.tolerance,
       passHighMrpExempt30k: total3 >= c.tx3Exempt - c.tolerance,
       excluded: c.excludeLastDays,
@@ -1037,7 +1074,7 @@
     return { checked: true, ok: true, warn: null };
   }
 
-  function signals(meta, rows, bal, provider, parsedInfo, lang, integrity) {
+  function signals(meta, rows, bal, provider, parsedInfo, lang, integrity, textLayerProbe) {
     const en = lang === "en";
     const isFull = provider && (provider.id === "bkash" || provider.id === "nagad");
     if (!isFull) {
@@ -1196,7 +1233,7 @@
     if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
       const fc = checkBkashFonts(m, en);
       if (fc.checked) {
-        if (!fc.ok) out.push({ level: "warn", tamper: true, text: fc.warn });
+        if (!fc.ok) out.push({ level: "warn", text: fc.warn + " Single font mismatch is advisory; combined forensic signals are evaluated separately." });
         else out.push({
           level: "ok",
           text: en
@@ -1349,6 +1386,40 @@
           : "PDF-এ প্রায় কোনো লেখা নেই — scan/ছবি হতে পারে।",
       });
     }
+    if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
+      const fontNames = Array.isArray(m.fontNames) ? m.fontNames : [];
+      const normFont = (n) => String(n || "").replace(/^\/[A-Z]{6}\+/, "").replace(/^\//, "");
+      const known = /^(Roboto-(Regular|Bold)|Helvetica)$/i;
+      const foreignFonts = [...new Set(fontNames.map(normFont).filter((n) => n && !/^g_d\d+_f\d+$/i.test(n) && !known.test(n)))];
+      const producerOk = /OpenPDF/i.test(m.producer || "") && /bKash/i.test(m.creator || "");
+      const created = pdfDate(m.creationDate), modified = pdfDate(m.modDate);
+      const metadataChanged = Boolean(created && modified && Math.abs(modified.getTime() - created.getTime()) > 120000);
+      const pageOps = Array.isArray(m.textOps) ? m.textOps : [];
+      const pagePatternSet = new Set(pageOps.map((x) => `${Number(x.td || 0) > 0 ? "td" : "no-td"}:${Number(x.tm || 0) > 0 ? "tm" : "no-tm"}`));
+      const structuralInconsistency = pagePatternSet.size > 1;
+      const categories = [];
+      let score = 0;
+      if (!producerOk) { score += 2; categories.push("producer_creator_mismatch"); }
+      if (foreignFonts.length) { score += 2; categories.push("nonstandard_font_family"); }
+      if (metadataChanged) { score += 1; categories.push("creation_modification_date_gap"); }
+      if (structuralInconsistency) { score += 1; categories.push("page_text_operator_pattern_variation"); }
+      const combined = score >= 3 && categories.length >= 2;
+      out.push({
+        level: combined ? "warn" : score ? "warn" : "info",
+        reviewRequired: combined,
+        forensicScore: score,
+        forensicCategories: categories,
+        textLayerExtraction: { textChars: Number(m.textChars || 0), fontCount: fontNames.length,
+          transactionRows: textLayerProbe ? textLayerProbe.transactionRows : 0,
+          extractedDescriptionRows: textLayerProbe ? textLayerProbe.extractedDescriptionRows : 0,
+          checkedFirstRows: textLayerProbe ? textLayerProbe.checkedFirstRows : 0,
+          extractedInFirstRows: textLayerProbe ? textLayerProbe.extractedInFirstRows : 0,
+          note: "PDF.js text extraction only. This does NOT test mouse drag-selection and is NOT a fraud signal." },
+        text: en
+          ? `bKash combined forensic assessment: score ${score}; signals [${categories.join(", ") || "none"}]. ${combined ? "Multiple independent indicators require manual reviewer confirmation." : "No combined high-risk threshold reached; inspect individual warnings."}`
+          : `bKash combined forensic assessment: score ${score}; signals [${categories.join(", ") || "নেই"}]। ${combined ? "একাধিক independent signal পাওয়া গেছে—reviewer confirmation প্রয়োজন।" : "Combined high-risk threshold পূরণ হয়নি; পৃথক warning যাচাই করুন।"}`,
+      });
+    }
     return out;
   }
 
@@ -1404,30 +1475,24 @@
     const c = last10(phones && phones.customer), g = last10(phones && phones.guarantor);
     const none = { status: "unknown", ok: null, returnTid: null, text: "" };
     if (!acc || acc.length < 10) return none;
-    // Statement is in the CUSTOMER's name -> the application must be made with THAT number (= the customer's number).
-    // Statement is in the GUARANTOR's name -> it must be the guarantor's number. (SOP: statement holder = the number on the application)
-    const need = holderStatus === "ok_customer" ? "customer" : holderStatus === "ok_guarantor_fb" ? "guarantor" : "";
-    if (need) {
-      const want = need === "customer" ? c : g, other = need === "customer" ? g : c;
-      const who = need === "customer" ? (en ? "Customer" : "Customer") : (en ? "Guarantor" : "Guarantor");
-      if (!want) return { status: "no_phones", ok: null, returnTid: null, text: en ? `${who}'s phone not available yet — account number not compared.` : `${who}-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।` };
-      if (acc === want) return { status: need, ok: true, returnTid: null, text: en ? `✅ Statement is in the ${who}'s name and account no. ${accountNo} = ${who}'s number.` : `✅ Statement ${who}-এর নামে এবং account no. ${accountNo} = ${who}-এর নম্বর।` };
-      return {
-        status: "holder_number_mismatch", ok: false, returnTid: "stm.31",
-        text: en
-          ? `❌ RETURN (stm.31): Statement is in the ${who}'s name but its account no. ${accountNo} is ${acc === other ? "the other person's" : "not the " + who + "'s"} number. The application must be made with the statement's own number.`
-          : `❌ RETURN (stm.31): Statement ${who}-এর নামে, কিন্তু account no. ${accountNo} ${who}-এর নম্বর নয়${acc === other ? " (অন্যজনের নম্বর)" : ""}। Statement-এর নম্বর দিয়েই আবেদন করতে হবে।`,
-      };
+    // Customer's own statement must use the Customer's application number.
+    if (holderStatus === "ok_customer") {
+      if (!c) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer phone unavailable; account number not compared." : "Customer-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।" };
+      if (acc === c) return { status: "customer", ok: true, returnTid: null, text: en ? "✅ Customer statement account number matches the Customer application number." : "✅ Customer-এর নিজের statement-এর account number Customer-এর application নম্বরের সঙ্গে মিলেছে।" };
+      return { status: "holder_number_mismatch", ok: false, returnTid: "stm.31", text: en ? "❌ Customer's own statement account number must match the Customer application number." : "❌ Customer-এর নিজের statement হলে account number অবশ্যই Customer-এর application নম্বরের সঙ্গে মিলতে হবে।" };
     }
-    if (!c && !g) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer/Guarantor phone not available yet — account number not compared." : "Customer/Guarantor-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।" };
-    if (acc === c) return { status: "customer", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Customer's number.` : `✅ Statement-এর account no. ${accountNo} = Customer-এর নম্বর।` };
-    if (acc === g) return { status: "guarantor", ok: true, returnTid: null, text: en ? `✅ Statement account no. ${accountNo} = Guarantor's number.` : `✅ Statement-এর account no. ${accountNo} = Guarantor-এর নম্বর।` };
-    return {
-      status: "other", ok: false, returnTid: "stm.29",
-      text: en
-        ? `❌ RETURN (stm.29): Statement account no. ${accountNo} is neither the Customer's nor the Guarantor's number.`
-        : `❌ RETURN (stm.29): Statement-এর account no. ${accountNo} Customer বা Guarantor কারো নম্বর নয়।`,
-    };
+    // First-blood / spouse statement: its printed account number may match EITHER application slot.
+    if (holderStatus === "ok_guarantor_fb" || holderStatus === "return_father_overage" || holderStatus === "return_father_guarantor") {
+      if (!c && !g) return { status: "no_phones", ok: null, returnTid: null, text: en ? "Customer/Guarantor phones unavailable; account number not compared." : "Customer/Guarantor-এর ফোন নম্বর পাওয়া যায়নি — account no. মেলানো হয়নি।" };
+      if (acc === c || acc === g) {
+        const matched = acc === c ? "Customer" : "Guarantor";
+        return { status: "family_application_match", ok: true, returnTid: null, text: en ? `✅ First-blood / spouse statement account number matches the ${matched} application number.` : `✅ First-blood / spouse statement-এর account number ${matched}-এর application নম্বরের সঙ্গে মিলেছে।` };
+      }
+      return { status: "holder_number_mismatch", ok: false, returnTid: "stm.31", text: en ? "❌ First-blood / spouse statement account number must match either the Customer or Guarantor application number." : "❌ First-blood / spouse statement-এর account number Customer অথবা Guarantor-এর application নম্বর—যেকোনো একটির সঙ্গে মিলতে হবে।" };
+    }
+    if (!c && !g) return none;
+    if (acc === c || acc === g) return { status: acc === c ? "customer" : "guarantor", ok: true, returnTid: null, text: en ? "✅ Statement account number matches an application number." : "✅ Statement-এর account number application-এর একটি নম্বরের সঙ্গে মিলেছে।" };
+    return { status: "other", ok: false, returnTid: "stm.29", text: en ? "❌ Statement account number is neither the Customer's nor the Guarantor's application number." : "❌ Statement-এর account number Customer অথবা Guarantor কারো application নম্বরের সঙ্গে মেলেনি।" };
   }
 
   // A genuine bKash statement is locked with its OWN account number as the password. If the file opened with a different
@@ -1498,6 +1563,23 @@
           : `✅ Customer-এর নামের সাথে নাম মিলেছে — "${holder}"${extra}`,
       };
     }
+    const fatherMatch = opts && opts.customerFather ? strictNameMatch(opts.customerFather, holder) : null;
+    if (fatherMatch && fatherMatch.ok) {
+      const fatherAge = Number(opts && opts.statementHolderAge);
+      if (!Number.isFinite(fatherAge) || fatherAge <= 0) {
+        return { status: "needs_holder_age", match: fatherMatch, returnTid: null, text: en ? `Statement holder matches the Customer's father ("${holder}"). Enter the father's age from his NID to apply the over-65 rule.` : `Statement-এর নাম Customer-এর বাবার সঙ্গে মিলেছে ("${holder}")। ৬৫ বছরের বেশি বয়সের নিয়ম যাচাই করতে বাবার NID দেখে বয়স লিখুন।` };
+      }
+      if (fatherAge > 65 && ["mother", "brother", "sister"].includes(guarantorRelation)) {
+        return { status: "ok_guarantor_fb", match: fatherMatch, returnTid: null, fatherOverAge: true, text: en ? `✅ Statement belongs to the Customer's father (${fatherAge}). He is over 65; submit his NID in On-site Photos and keep an eligible alternate first-blood Guarantor.` : `✅ Statement Customer-এর বাবার (${fatherAge})। বয়স ৬৫-এর বেশি; বাবার NID On-site Photos-এ দিন এবং মা/ভাই/বোনকে Guarantor রাখুন।` };
+      }
+      if (fatherAge > 65) {
+        return { status: "return_father_overage", match: fatherMatch, returnTid: "stm.13", text: en ? "Father is over 65. Submit his NID in On-site Photos and change the Guarantor to mother/brother/sister." : "বাবার বয়স ৬৫ বছরের বেশি। তাঁর NID On-site Photos-এ জমা দিন এবং Guarantor হিসেবে মা/ভাই/বোনকে দিন।" };
+      }
+      if (guarantorRelation !== "father") {
+        return { status: "return_father_guarantor", match: fatherMatch, returnTid: "stm.27", text: en ? "Father's statement requires father as Guarantor when he is 65 or younger." : "বাবার বয়স ৬৫ বা কম হলে তাঁর statement-এর জন্য বাবাকেই Guarantor করতে হবে।" };
+      }
+    }
+
     const guarMatch = guarantorName ? strictNameMatch(guarantorName, holder) : null;
     if (guarMatch && guarMatch.ok) {
       const extra = guarMatch.note ? ` (${guarMatch.note})` : "";
@@ -1552,6 +1634,44 @@
     };
   }
 
+  function optsHolderRelation(holder, customerFather) {
+    if (holder && customerFather) { const m = strictNameMatch(customerFather, holder); if (m && m.ok) return "father"; }
+    return "";
+  }
+
+  function probeBkashTextLayerRows(structuredRows, provider) {
+    if (!provider || provider.id !== "bkash" || !Array.isArray(structuredRows) || !structuredRows.length) {
+      return { status: "unavailable", transactionRows: 0, extractedDescriptionRows: 0, note: "Structured bKash text rows are unavailable." };
+    }
+    let detailEnd = 330;
+    for (const row of structuredRows) {
+      const parts = row.parts || [];
+      if (/Cash\s*Out/i.test(row.text || "") && /Cash\s*In/i.test(row.text || "") && /Balance/i.test(row.text || "")) {
+        const out = parts.find((x) => /Cash\s*Out/i.test(x.s || ""));
+        const incoming = parts.find((x) => /Cash\s*In/i.test(x.s || ""));
+        if (out && incoming) detailEnd = Math.max(180, (out.x + incoming.x) / 2 + 6);
+        break;
+      }
+    }
+    const dateRows = structuredRows.filter((row) => (row.parts || []).some((part) =>
+      Number(part.x) < 95 && BKASH_ROW_DATE_RE.test(String(part.s || "").trim())));
+    if (!dateRows.length) return { status: "unavailable", transactionRows: 0, extractedDescriptionRows: 0,
+      note: "No bKash transaction date rows could be identified in the structured text layer." };
+    const extractedDescriptionRows = dateRows.filter((row) => (row.parts || []).some((part) =>
+      Number(part.x) >= 150 && Number(part.x) < detailEnd && /[A-Za-z\u0980-\u09FF]/.test(String(part.s || "")))).length;
+    const checkedRows = Math.min(5, dateRows.length);
+    const extractedInFirstFive = dateRows.slice(0, checkedRows).filter((row) => (row.parts || []).some((part) =>
+      Number(part.x) >= 150 && Number(part.x) < detailEnd && /[A-Za-z\u0980-\u09FF]/.test(String(part.s || "")))).length;
+    return {
+      status: dateRows.length >= 4 ? "measured" : "insufficient_rows",
+      transactionRows: dateRows.length,
+      extractedDescriptionRows,
+      checkedFirstRows: checkedRows,
+      extractedInFirstRows: extractedInFirstFive,
+      note: "PDF.js text extraction only; this does NOT test whether a reviewer can mouse-select individual names.",
+    };
+  }
+
   /* ------------------------------------------------------------ whole analysis */
   function analyze(input) {
     const lang = input.lang || "bn";
@@ -1563,6 +1683,7 @@
     const bal = isFull ? balanceCheck(parsed.rows) : { checked: 0, broken: 0 };
     const integrity = isFull ? validateTransactionIntegrity(parsed.rows, sop.period, provider.id === "bkash") : null;
     const holder = findHolderName(lines);
+    const textLayerProbe = probeBkashTextLayerRows(input.structuredRows, provider);
     const custPreliminary = isFull && input.customerName && holder ? strictNameMatch(input.customerName, holder) : null;
     const stmtNameMismatch = Boolean(isFull && holder && input.customerName && !(custPreliminary && custPreliminary.ok));
     const relationCheck = input.guarantorRelation
@@ -1581,7 +1702,9 @@
         })
       : null;
     const nagadHeaderSeen = Boolean(parsed.nagad && parsed.nagad.headerSeen);
-    const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang, { nagadHeaderSeen });
+    const holderCheck = evaluateHolder(holder, input.customerName, input.guarantorName, input.guarantorRelation, provider, relationCheck, lang, {
+      nagadHeaderSeen, customerFather: input.customerFather, statementHolderAge: input.statementHolderAge,
+    });
     let accountNo = (parsed.nagad && parsed.nagad.accountNo) || "";
     if (!accountNo && provider.id === "bkash") {
       for (const l of lines.slice(0, 30)) {
@@ -1590,7 +1713,7 @@
       }
     }
     const passwordCheck = checkPasswordMatch(input.meta, accountNo, lang, provider);
-    const accountCheck = checkAccountNumber(accountNo, input.phones, lang, holderCheck.status);
+    const accountCheck = checkAccountNumber(accountNo, input.phones || {}, lang, holderCheck.status);
     const forbiddenHits = isFull ? scanBkashKeywords(lines) : [];
 
     return {
@@ -1607,10 +1730,18 @@
       rows: parsed.rows.length,
       skipped: parsed.skipped,
       sop,
+      statementHolderRelation: holderCheck.status === "ok_customer" ? "customer" : (optsHolderRelation(holder, input.customerFather) || ""),
       balance: bal,
       integrity,
       passwordCheck,
-      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang, integrity)
+      textLayerProbe,
+      manualNameSelectionCheck: provider.id === "bkash" ? {
+        required: true,
+        attempts: 4,
+        instruction: "Open the original statement in a PDF viewer and try to mouse-select/copy the name or counterparty portion of 4–5 individual transaction rows. Record pass/fail per row. PDF.js text extraction is not a substitute for this manual interaction test.",
+        autoReject: false,
+      } : null,
+      signals: signals(input.meta, parsed.rows, bal, provider, parsed, lang, integrity, textLayerProbe)
         .concat(passwordCheck ? [{ level: passwordCheck.ok ? "ok" : "warn", tamper: passwordCheck.ok ? undefined : true, text: passwordCheck.text }] : []),
     };
   }
@@ -1630,6 +1761,7 @@
     sopCheck,
     balanceCheck,
     validateTransactionIntegrity,
+    probeBkashTextLayerRows,
     parseNagadRows,
     signals,
     findHolderName,

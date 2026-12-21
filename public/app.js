@@ -411,8 +411,6 @@ function render(res) {
   $("badge").textContent = `${STATUS_ICON[cls]} ${res.status}`;
 
   renderIgnore(res);
-  $("fast").classList.toggle("hidden", !res.fast_track);
-  $("fast").textContent = res.fast_track ? "🔒 Internal · " + res.fast_track_msg : "";
 
   const live = res.reasons.filter((r) => !r.dismissed);
   fillStrings("missing", res.missing.map((m) => m[1]));
@@ -423,7 +421,7 @@ function render(res) {
   fillDismissed(res.reasons.filter((r) => r.dismissed));
   fillStrings("passed", res.passed);
   fillStrings("notes", res.notes);
-  $("internalBox").classList.toggle("hidden", res.notes.length === 0 && !res.fast_track);
+  $("internalBox").classList.toggle("hidden", res.notes.length === 0);
   updateCopyNote();
 }
 

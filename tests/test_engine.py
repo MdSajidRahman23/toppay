@@ -4,7 +4,7 @@ from rules_engine import (CONFIG, FLAG_TID, REJECT_FLAGS, STATUS_APPROVED, STATU
                           STATUS_REJECTED, TID, evaluate_application, find_missing)
 from templates_data import BUILTIN
 
-BASE = {"customer_age": 30, "profession": "job_holder", "mrp": 40000, "tx_1_month": 5000}
+BASE = {"customer_age": 30, "profession": "job_holder", "mrp": 40000, "tx_1_month": 5000, "stmt_calendar_months_covered": 1}
 
 
 def keys(res, kind=None):
@@ -43,10 +43,11 @@ def test_tx3_alone_does_not_satisfy_the_month_rule():
     assert r["status"] == STATUS_NEED_INFO
 
 
-def test_fast_track_from_6000_with_margin():
-    assert ev(tx_1_month=6000)["fast_track"] is True
-    assert ev(tx_1_month=5940)["fast_track"] is True
-    assert ev(tx_1_month=5939)["fast_track"] is False
+def test_transaction_threshold_has_no_fast_track_tier():
+    low = ev(tx_1_month=5000)
+    high = ev(tx_1_month=9000)
+    assert "fast_track" not in low and "fast_track" not in high
+    assert low["status"] == high["status"] == STATUS_APPROVED
 
 
 def test_margin_note_is_internal_and_mentions_taka():
@@ -55,12 +56,32 @@ def test_margin_note_is_internal_and_mentions_taka():
     assert "tx_month" not in keys(r)
 
 
-@pytest.mark.parametrize("months,returned", [(3, False), (2, True), (1, True), (0, True)])
-def test_statement_must_cover_three_months(months, returned):
-    r = ev(stmt_months_covered=months)
-    assert ("stmt_not_3_months" in keys(r, "return")) is returned
-    if returned:
-        assert [x for x in r["reasons"] if x["key"] == "stmt_not_3_months"][0]["tid"] == TID["stmt_not_3_months"]
+def test_calendar_month_coverage_and_current_month_exception():
+    full = ev(stmt_calendar_months_covered=1, tx_1_month=1940, stmt_current_month_partial=False)
+    assert "stmt_not_3_months" not in keys(full, "return")
+    assert "tx_month" not in keys(full, "return")
+
+    partial_enough = ev(stmt_calendar_months_covered=0, stmt_current_month_partial=True,
+                        stmt_current_month_tx=1940, tx_1_month=1940)
+    assert "stmt_not_3_months" not in keys(partial_enough, "return")
+    assert "tx_month" not in keys(partial_enough, "return")
+
+    partial_low = ev(stmt_calendar_months_covered=0, stmt_current_month_partial=True,
+                     stmt_current_month_tx=1939, tx_1_month=1939)
+    assert "tx_month" in keys(partial_low, "return")
+
+    incomplete_previous = ev(stmt_calendar_months_covered=0, stmt_current_month_partial=False, tx_1_month=2500)
+    assert "stmt_not_3_months" in keys(incomplete_previous, "return")
+
+
+def test_high_mrp_still_requires_three_month_coverage_and_missing_is_safe():
+    r = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000,
+                              "tx_3_month": 16000, "tx_1_month": 5000, "down_payment_pct": 0})
+    assert any(k == "stmt_months_covered" for k, _ in r["missing"])
+    covered = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000,
+                                    "tx_3_month": 16000, "tx_1_month": 5000, "stmt_months_covered": 3,
+                                    "down_payment_pct": 0})
+    assert "stmt_not_3_months" not in keys(covered, "return")
 
 
 # ---------------------------------------------------------------- ages
@@ -124,6 +145,16 @@ def test_guarantor_age_margin_accepted():
     assert "guarantor_age" in keys(ev(guarantor_age=65.6), "return")
     assert "guarantor_age" not in keys(ev(guarantor_age=18.0))
     assert "guarantor_age" in keys(ev(guarantor_age=17.5), "return")
+
+
+def test_father_statement_over_65_requires_alternate_first_blood_guarantor():
+    base = {"customer_age": 30, "profession": "job_holder", "mrp": 40000, "tx_1_month": 2500,
+            "stmt_calendar_months_covered": 1, "name_mismatch": True, "stmt_holder_relation": "father",
+            "stmt_holder_age": 66}
+    ok = evaluate_application({**base, "guarantor_relation": "mother", "guarantor_age": 45})
+    assert "father_statement_overage" not in keys(ok, "return")
+    bad = evaluate_application({**base, "guarantor_relation": "father", "guarantor_age": 66})
+    assert "father_statement_overage" in keys(bad, "return")
 
 
 # ---------------------------------------------------------------- SOP 10 Dec: down payment = no statement
@@ -224,12 +255,12 @@ def test_relationship_check():
 
 
 @pytest.mark.parametrize("prof,extra,key", [
-    ("job_holder", {"tx_3_month": 10000, "job_id_status": "original"}, "tx3_15k"),
-    ("job_holder", {"tx_3_month": 20000, "job_id_status": "none", "down_payment_pct": 10}, "job_id"),
-    ("businessman", {"tx_3_month": 20000, "trade_license_status": "none", "down_payment_pct": 10}, "lic_none"),
-    ("businessman", {"tx_3_month": 20000, "trade_license_status": "expired", "has_shop_photos": False}, "lic_expired"),
-    ("rider", {"down_payment_pct": 20}, "rider"),
-    ("house_owner", {"down_payment_pct": 10, "rental_income": 5000}, "landowner"),
+    ("job_holder", {"tx_3_month": 10000, "stmt_months_covered": 3, "job_id_status": "original"}, "tx3_15k"),
+    ("job_holder", {"tx_3_month": 20000, "stmt_months_covered": 3, "job_id_status": "none", "down_payment_pct": 10}, "job_id"),
+    ("businessman", {"tx_3_month": 20000, "stmt_months_covered": 3, "trade_license_status": "none", "down_payment_pct": 10}, "lic_none"),
+    ("businessman", {"tx_3_month": 20000, "stmt_months_covered": 3, "trade_license_status": "expired", "has_shop_photos": False}, "lic_expired"),
+    ("rider", {"stmt_months_covered": 3, "down_payment_pct": 20}, "rider"),
+    ("house_owner", {"stmt_months_covered": 3, "down_payment_pct": 10, "rental_income": 5000}, "landowner"),
 ])
 def test_high_mrp_actions_carry_templates(prof, extra, key):
     r = evaluate_application({"customer_age": 30, "mrp": 60000, "tx_1_month": 5000, "profession": prof, **extra})
@@ -239,7 +270,7 @@ def test_high_mrp_actions_carry_templates(prof, extra, key):
 
 
 def test_high_mrp_exemptions():
-    r = evaluate_application({"customer_age": 30, "mrp": 60000, "tx_1_month": 5000, "profession": "job_holder", "tx_3_month": 30000})
+    r = evaluate_application({"customer_age": 30, "mrp": 60000, "tx_1_month": 5000, "profession": "job_holder", "tx_3_month": 30000, "stmt_months_covered": 3})
     assert r["status"] == STATUS_APPROVED
 
 
@@ -264,16 +295,16 @@ def test_low_mrp_passes_with_any_one_month_2000_even_if_other_months_zero():
 
 def test_high_mrp_uses_15k_3month_rule_not_2k_1month_rule():
     # MRP >= 50,000: 15,000+ over 3 months passes for job_holder/student/businessman without needing 2,000 in 1 month
-    r = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_3_month": 15000, "job_id_status": "original"})
+    r = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_3_month": 15000, "stmt_months_covered": 3, "job_id_status": "original"})
     assert "tx_month" not in keys(r)
     assert "tx3_15k" not in keys(r)
     assert r["status"] == STATUS_APPROVED
 
     # With 60 BDT tolerance: 14,940 passes, 14,939 fails
-    r_tol = evaluate_application({"customer_age": 30, "profession": "businessman", "mrp": 55000, "tx_3_month": 14940, "trade_license_status": "valid"})
+    r_tol = evaluate_application({"customer_age": 30, "profession": "businessman", "mrp": 55000, "tx_3_month": 14940, "stmt_months_covered": 3, "trade_license_status": "valid"})
     assert r_tol["status"] == STATUS_APPROVED
 
-    r_low = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_3_month": 12000, "job_id_status": "original"})
+    r_low = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 60000, "tx_3_month": 12000, "stmt_months_covered": 3, "job_id_status": "original"})
     assert "tx3_15k" in keys(r_low)
 
 
@@ -368,3 +399,33 @@ def test_plan_tells_the_down_payment_tier_for_the_simple_card():
     r = evaluate_application(dict(mrp=20000, down_payment_pct=40, profession="job_holder", guarantor_relation="father"))
     assert r["plan"]["waived"] is True and r["plan"]["dp"] == 40
     assert evaluate_application(dict(mrp=20000))["plan"]["dp"] is None
+
+
+def test_standard_statement_period_is_required_when_not_waived():
+    r = evaluate_application({"customer_age": 30, "profession": "job_holder", "mrp": 30000, "tx_1_month": 2500})
+    assert any(k == "stmt_calendar_months_covered" for k, _ in r.get("missing", []))
+
+
+def test_father_age_exception_uses_statement_holder_age_not_only_guarantor_age():
+    data = {"customer_age": 30, "profession": "job_holder", "mrp": 30000, "tx_1_month": 2500,
+            "stmt_calendar_months_covered": 1, "name_mismatch": True, "stmt_holder_relation": "father",
+            "stmt_holder_age": 60, "guarantor_relation": "father", "guarantor_age": 66}
+    r = evaluate_application(data)
+    assert "guarantor_age" in keys(r, "return")
+
+
+def test_bkash_manual_name_selection_failure_requires_reviewer_action_not_reject():
+    r = evaluate_application({"customer_age": 30, "profession": "businessman", "mrp": 30000,
+                              "tx_1_month": 2500, "stmt_calendar_months_covered": 1,
+                              "stmt_manual_name_selection": "fewer_than_four"})
+    assert r["status"] == "ACTION REQUIRED"
+    assert any(x["key"] == "stmt_forensic_manual_review" and x["kind"] == "action" for x in r["reasons"])
+    assert not any(x["kind"] == "reject" for x in r["reasons"])
+
+def test_bkash_combined_forensic_signals_require_reviewer_action_not_reject():
+    r = evaluate_application({"customer_age": 30, "profession": "businessman", "mrp": 30000,
+                              "tx_1_month": 2500, "stmt_calendar_months_covered": 1,
+                              "stmt_forensic_review": True})
+    assert r["status"] == "ACTION REQUIRED"
+    assert any(x["key"] == "stmt_forensic_manual_review" for x in r["reasons"])
+    assert not any(x["kind"] == "reject" for x in r["reasons"])

@@ -21,10 +21,9 @@ import policy
 DEFAULT_CONFIG = {
     "customer_age": (18, 65),     # SOP effective 10 Dec: 18-65 for both
     "guarantor_age": (18, 65),
-    # SOP: in the last 3 months at least ONE month needs a cash-in OR a cash-out of 2,000+ (each direction on its own,
-    # NOT cash-in + cash-out added together). 6,000+ in one month (same way) = fast-track guarantor call.
+    # Standard MRP: one full calendar month; current month-to-date may qualify when combined activity meets threshold.
+    # Cash-in + cash-out (Debit + Credit) are combined. No Fast-Track tier.
     "min_month_tx": 2000,
-    "fast_track_tx": 6000,
     "high_mrp": 50000,
     "high_mrp_tx3": 15000,       # 3-month total (cash-in + cash-out added together) for MRP >= 50,000
     "tx3_exempt": 30000,
@@ -40,8 +39,10 @@ DEFAULT_CONFIG = {
     # money thresholds get a small BDT margin (not MRP - that is a price, 49,999 stays below 50,000).
     "age_tolerance_years": 0.5,   # small internal margin (1 year); never lets anyone below 18 through (LEGAL_MIN_AGE)
     "money_tolerance": 60,
-    "statement_months": 3,
-    # MRP below 50,000 with down payment >= 40%: guarantor call can be short (internal note only).
+    "statement_months": 1,
+    "high_mrp_statement_months": 3,
+    # Existing down-payment SOP: keep the reduced call note for qualifying down payments.
+    # This is separate from the removed transaction-based Fast-Track tier.
     "dp40_short_guarantor_call": True,
 }
 
@@ -82,6 +83,7 @@ TID = {
     "g_age_high": "gua.02", "g_age_low": "gua.04", "job_id": "job.01",
     "lic_none": "biz.01", "lic_expired": "biz.03", "rider": "biz.06", "landowner": "biz.07",
     "stmt_not_3_months": "stm.01",
+    "stmt_high_mrp_months": "stm.02",
     "rel_reject": "rej.28", "not_served": "rej.29", "outside_area": "rej.30", "age_customer": "rej.31",
 }
 
@@ -107,7 +109,9 @@ FIELDS = [
     "outside_address_area", "salary_slip_submitted", "salary_slip_handwritten",
     "submission_datetime", "submission_note", "job_id_status", "trade_license_status",
     "has_shop_photos", "statement_in_business_name",
-    "stmt_months_covered",   # derived by the browser statement checker (0-3); no statement content is ever sent
+    "stmt_months_covered",   # legacy/high-MRP coverage count
+    "stmt_calendar_months_covered", "stmt_current_month_partial", "stmt_current_month_tx",
+    "stmt_holder_relation", "stmt_holder_age", "stmt_manual_name_selection", "stmt_forensic_review",
 ] + REJECT_FLAGS
 
 
@@ -213,7 +217,11 @@ def find_missing(d: dict) -> list[tuple[str, str]]:
     is_high_mrp = mrp is not None and mrp >= C()["high_mrp"]
     waived = _stmt_waived(d)
     if best is None and not is_high_mrp and not waived:
-        q.append(("tx_1_month", "Shobcheye bhalo 1 mash-er bKash/Nagad/bank transaction koto? (Debit + Credit / cash-in + cash-out miliye)"))
+        q.append(("tx_1_month", "একটি সম্পূর্ণ calendar month অথবা চলতি মাসের ১ তারিখ থেকে আবেদনের দিন পর্যন্ত combined Debit + Credit transaction কত?"))
+    if (not is_high_mrp and not waived and best is not None
+            and d.get("stmt_calendar_months_covered") is None
+            and d.get("stmt_current_month_partial") is not True):
+        q.append(("stmt_calendar_months_covered", "Statement কি কমপক্ষে একটি সম্পূর্ণ Calendar Month cover করেছে? না হলে চলতি মাসের ১ তারিখ থেকে আবেদন পর্যন্ত period দিন।"))
     if d.get("name_mismatch") is True and d.get("guarantor_relation") is None and not waived:
         q.append(("guarantor_relation", "Name mismatch ache - guarantor customer-er ke hoy? (father/mother/brother/sister/spouse/onno)"))
     if d.get("guarantor_relation") == "spouse" and d.get("name_mismatch") is True and d.get("spouse_proof") is None and not waived:
@@ -257,7 +265,6 @@ def evaluate_application(data: dict) -> dict:
     d = {k: data.get(k) for k in FIELDS}
     reasons: list[dict] = []
     ok, notes = [], []
-    fast_track = False
 
     prof = d["profession"]
     gprof = d["guarantor_profession"]
@@ -303,7 +310,12 @@ def evaluate_application(data: dict) -> dict:
     # ---- 1b. Guarantor age -> RETURN: BP must change the guarantor
     lo, hi = C()["guarantor_age"]
     if gage is not None:
-        if lo <= gage <= hi:
+        father_overage_statement = (d.get("guarantor_relation") == "father" and d.get("name_mismatch") is True
+                                    and d.get("stmt_holder_relation") == "father"
+                                    and _num(d.get("stmt_holder_age")) is not None and _num(d.get("stmt_holder_age")) > hi)
+        if father_overage_statement:
+            ok.append("Father is over age as the statement holder; switch to another eligible first-blood guarantor and submit father's NID in On-site Photos.")
+        elif lo <= gage <= hi:
             ok.append(f"Guarantor age {_fmt_age(gage)} is within {lo}-{hi}.")
         elif hi < gage <= hi + tol:
             # owner's rule (10 Dec): the 6-month margin above the limit is never silent - the team leader (TL) must OK it (internal only).
@@ -316,36 +328,69 @@ def evaluate_application(data: dict) -> dict:
         else:
             R(_r("return", "guarantor_age", f"Guarantor age {_fmt_age(gage)} is below {lo} - guarantor must be changed.", TID["g_age_low"]))
 
-    # ---- 1c. Statement: 3 months covered, one month with cash-in OR cash-out >= 2,000
+    # ---- 1c. Statement period and combined activity
     months = _num(d["stmt_months_covered"])
-    need_m = C()["statement_months"]
+    calendar_months = _num(d.get("stmt_calendar_months_covered"))
+    current_partial = d.get("stmt_current_month_partial") is True
+    current_tx = _num(d.get("stmt_current_month_tx"))
     waived = _stmt_waived(d)
+    is_high_mrp = mrp is not None and mrp >= C()["high_mrp"]
     if waived:
         ok.append(f"Statement not needed: down payment {dp:.0f}% is enough (MRP {'below' if mrp < C()['high_mrp'] else 'at or above'} {C()['high_mrp']:,}).")
-    if months is not None and not waived:
-        if months < need_m:
-            R(_r("return", "stmt_not_3_months", f"The statement covers only {months:.0f} of the last {need_m} months.",
-                 TID["stmt_not_3_months"]))
+    elif is_high_mrp:
+        need_m = C().get("high_mrp_statement_months", 3)
+        if months is None:
+            # Asked below after the shared missing-field list has been initialized.
+            pass
+        elif months < need_m:
+            R(_r("return", "stmt_not_3_months", f"High-MRP rules require {need_m} months of statement coverage; only {months:.0f} covered.", TID["stmt_high_mrp_months"]))
         else:
-            ok.append(f"The statement covers the last {need_m} months.")
-    best = _best_month(d)
-    is_high_mrp = mrp is not None and mrp >= C()["high_mrp"]
-    if best is not None:
-        if not is_high_mrp and not waived:
-            if _ge(best, C()["min_month_tx"]):
-                ok.append(f"At least one month has combined Debit + Credit (cash-in + cash-out) of BDT {C()['min_month_tx']:,} or more (best month {best:,.0f}).")
+            ok.append(f"High-MRP statement coverage: {months:.0f}/{need_m} months.")
+    else:
+        # Previous months count only when the PDF covers the whole calendar month.
+        # Current month-to-date is the exception, only when combined activity reaches the threshold.
+        period_ok = (calendar_months is not None and calendar_months >= 1) or (current_partial and _ge(current_tx, C()["min_month_tx"]))
+        if calendar_months is not None or current_partial:
+            if period_ok:
+                ok.append("Statement period accepted: at least one full calendar month, or current month-to-date with sufficient activity.")
+            elif current_partial:
+                R(_r("return", "tx_month", f"Current-month partial statement has combined Debit + Credit BDT {current_tx or 0:,.0f}, below the required {C()['min_month_tx']:,} (tolerance {C()['money_tolerance']:,}). Ask for a 3-month statement.", TID["tx_month"]))
             else:
-                R(_r("return", "tx_month",
-                     f"No month reaches BDT {C()['min_month_tx']:,} in combined cash-in + cash-out (best month {best:,.0f}); "
-                     f"none of the last 3 months (nor the current month so far) reaches it. Ask for another statement.",
-                     TID["tx_month"]))
-        if _ge(best, C()["fast_track_tx"]):
-            fast_track = True
+                R(_r("return", "stmt_not_3_months", "No complete calendar-month statement period was found. Ask for a complete calendar month or a 3-month statement.", TID["stmt_not_3_months"]))
+    best = _best_month(d)
+    if best is not None and not is_high_mrp and not waived:
+        if _ge(best, C()["min_month_tx"]):
+            ok.append(f"At least one eligible month has combined Debit + Credit BDT {C()['min_month_tx']:,} or more (best month {best:,.0f}).")
+        elif not current_partial:
+            R(_r("return", "tx_month", f"No eligible calendar month reaches BDT {C()['min_month_tx']:,} in combined cash-in + cash-out (best month {best:,.0f}). Ask for a 3-month statement.", TID["tx_month"]))
     if d.get("name_mismatch") is False and (best is not None or _num(d.get("tx_3_month")) is not None):
         notes.insert(0, "Customer Statement verified: Guarantor-কে শুধু Missed Call দিলেই হবে (missed call to guarantor is enough).")
         notes.insert(1, "Statement is in the customer's own name: guarantor NID is not needed (only a reachable guarantor number).")
-    notes.append(f"Statement must cover the last {C()['statement_months']} months. The days right before the application ARE counted; if none of the last 3 months "
-                 f"reaches the amount, the current month is counted too. Cash-in + Cash-out (Debit + Credit) combined is counted for the {C()['min_month_tx']:,} / {C()['fast_track_tx']:,} / 15k / 30k rules.")
+    notes.append(f"Standard cases: one complete calendar month is required; current month-to-date is accepted when combined Debit + Credit reaches BDT {C()['min_month_tx']:,} (tolerance {C()['money_tolerance']:,}). High-MRP keeps its separate {C().get('high_mrp_statement_months', 3)}-month rules.")
+
+    # ---- 1c-forensic. Combined bKash forensic indicators and manual name-selection test
+    manual_name_result = d.get("stmt_manual_name_selection")
+    forensic_flags = d.get("stmt_forensic_review") is True or manual_name_result == "fewer_than_four"
+    if forensic_flags:
+        details = []
+        if d.get("stmt_forensic_review") is True:
+            details.append("multiple independent PDF forensic indicators")
+        if manual_name_result == "fewer_than_four":
+            details.append("fewer than four of five transaction name portions could be mouse-selected")
+        R(_r("action", "stmt_forensic_manual_review",
+             "bKash statement needs original-PDF reviewer confirmation: " + " and ".join(details) + ". Do not auto-reject from these signals alone."))
+
+    # ---- 1c-extra. Father statement holder age exception
+    holder_rel = d.get("stmt_holder_relation")
+    holder_age = _num(d.get("stmt_holder_age"))
+    if d.get("name_mismatch") is True and holder_rel == "father":
+        if holder_age is not None and holder_age > C()["guarantor_age_max"]:
+            if d.get("guarantor_relation") in {"mother", "brother", "sister"}:
+                notes.append("Father is over 65 and remains the statement holder. Keep father's NID image in On-site Photos; the alternate first-blood guarantor remains on the application.")
+            elif d.get("guarantor_relation") == "father":
+                R(_r("return", "father_statement_overage", "Father is over 65: do not keep him as guarantor. Submit his NID in On-site Photos and provide mother/brother/sister as guarantor.", "stm.13"))
+        elif holder_age is not None and holder_age <= C()["guarantor_age_max"] and d.get("guarantor_relation") != "father":
+            R(_r("return", "father_statement_guardian", "Father is not over the guarantor age limit; he must be the guarantor for his own statement.", "stm.27"))
 
     # ---- 1d. Relationship check during the call (nervous slips get one chance; no prompting)
     rc = d["relation_check"]
@@ -367,8 +412,7 @@ def evaluate_application(data: dict) -> dict:
 
     # ---- 1e. Notes when a money threshold was met only thanks to the small BDT margin
     mt = C()["money_tolerance"]
-    pairs = [("Best month (cash-in or cash-out)", best, C()["min_month_tx"]),
-             ("Best month (Fast-Track)", best, C()["fast_track_tx"])]
+    pairs = [("Best month (combined Debit + Credit)", best, C()["min_month_tx"])]
     if mrp is not None and mrp >= C()["high_mrp"]:
         if prof in ("job_holder", "student", "businessman"):
             pairs += [("3-month transaction", tx3, C()["high_mrp_tx3"]),
@@ -399,8 +443,7 @@ def evaluate_application(data: dict) -> dict:
         elif gprof:
             ok.append("Customer is unemployed, but the guarantor has a profession.")
     if _dp_relax(d):
-        notes.append(f"{C()['dp_exempt_pct']}%+ down payment on MRP below {C()['high_mrp']:,}: no need to ask the guarantor many questions on the call - "
-                     "keep it short (phone reachable, knows the customer). All document checks stay the same.")
+        notes.append(f"{C()['dp_exempt_pct']}%+ down payment on MRP below {C()['high_mrp']:,}: the existing down-payment SOP allows a short call (confirm the phone is reachable and the guarantor knows the customer). All document checks stay the same.")
     if _flag(d["repeat_customer"]):
         notes.append("Repeat customer: do not ask many questions on the call - do a short verification and finish.")
 
@@ -443,6 +486,10 @@ def evaluate_application(data: dict) -> dict:
             _high_mrp(d, prof, tx3, dp, ok, reasons, notes)
 
     missing = find_missing(d)
+    if is_high_mrp and not _stmt_waived(d) and _num(d.get("stmt_months_covered")) is None:
+        missing.append(("stmt_months_covered", f"High-MRP-এর জন্য statement কত মাস cover করেছে? অন্তত {C().get('high_mrp_statement_months', 3)} মাস প্রয়োজন।"))
+    if d.get("name_mismatch") is True and d.get("stmt_holder_relation") == "father" and _num(d.get("stmt_holder_age")) is None:
+        missing.append(("stmt_holder_age", "Statement holder বাবা হলে তাঁর বয়স NID দেখে লিখুন।"))
     # What the reviewer can IGNORE for this case (shown as a big banner) and what is REQUIRED instead (SOP 10 Dec).
     ignores, musts = [], []
     _mrp, _dp = _num(d.get("mrp")), _num(d.get("down_payment_pct"))
@@ -473,9 +520,6 @@ def evaluate_application(data: dict) -> dict:
         "passed": ok,
         "notes": notes,
         "missing": missing,
-        "fast_track": fast_track,
-        "fast_track_msg": "Fast-Track Guarantor Check: ask only 2 questions - (1) Is the guarantor's phone reachable? "
-                          "(2) Does the guarantor know the customer?" if fast_track else "",
     }
     out["status"] = combine_status(reasons, [], [], missing)["status"]
     return out

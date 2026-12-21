@@ -33,10 +33,9 @@ SPEC = [
     {"key": "age_tolerance_years", "group": "বয়স", "label": "বয়সের margin (দশমিক বছর, ০.৫ = ৬ মাস)", "type": "float", "default": 0.5, "min": 0, "max": 2, "unit": "বছর",
      "help": "Internal: সীমার এত কাছে থাকলে গ্রহণ করা হয়, BP-কে বলা হয় না।"},
     # --- Statement / money
-    {"key": "statement_months", "group": "Statement ও লেনদেন", "label": "কত মাসের statement লাগবে", "type": "int", "default": 3, "min": 1, "max": 12, "unit": "মাস"},
+    {"key": "high_mrp_statement_months", "group": "Statement ও লেনদেন", "label": "High-MRP-তে কত মাসের statement লাগবে", "type": "int", "default": 3, "min": 1, "max": 12, "unit": "মাস"},
     {"key": "min_month_tx", "group": "Statement ও লেনদেন", "label": "ন্যূনতম লেনদেন (যেকোনো ১ মাসে Debit + Credit মিলিয়ে)", "type": "int", "default": 2000, "min": 0, "max": 10000000, "unit": "৳",
      "help": "যেকোনো ১ মাসে Cash-in + Cash-out (Debit + Credit) যোগ করে দেখা হয়।"},
-    {"key": "fast_track_tx", "group": "Statement ও লেনদেন", "label": "Fast-track লেনদেন (১ মাসে)", "type": "int", "default": 6000, "min": 0, "max": 10000000, "unit": "৳"},
     {"key": "money_tolerance", "group": "Statement ও লেনদেন", "label": "টাকার tolerance (এত কম থাকলেও গ্রহণযোগ্য)", "type": "int", "default": 60, "min": 0, "max": 1000, "unit": "৳",
      "help": "২,০০০ − ৬০ = ১,৯৪০ হলেও পাস। MRP-তে এই tolerance নেই।"},
     {"key": "exclude_last_days", "group": "Statement ও লেনদেন", "label": "আবেদনের আগের কত দিনের লেনদেন বাদ (০ = বাদ নয়, সব গোনা হবে)", "type": "int", "default": 0, "min": 0, "max": 31, "unit": "দিন", "help": "Statement Checker-এ কাজে লাগে।"},
@@ -124,8 +123,6 @@ def _cross_check(vals: dict):
         raise PolicyError("Guarantor-এর ন্যূনতম বয়স সর্বোচ্চের চেয়ে কম হতে হবে।")
     if vals["business_start"] >= vals["business_end"]:
         raise PolicyError("অফিস শুরুর সময় শেষের আগে হতে হবে।")
-    if vals["fast_track_tx"] < vals["min_month_tx"]:
-        raise PolicyError("Fast-track লেনদেন ন্যূনতম লেনদেনের চেয়ে কম হতে পারে না।")
     if vals["tx3_exempt"] < vals["high_mrp_tx3"]:
         raise PolicyError("৩ মাসের ছাড়ের সীমা (Job ID/License) বেশি-MRP-এর ৩ মাসের সীমার চেয়ে কম হতে পারে না।")
 
@@ -139,6 +136,9 @@ def values() -> dict:
                 out[k] = _coerce(BY_KEY[k], v)
             except PolicyError:
                 pass
+    # Ignore legacy persisted policy values removed by the v3.19.21 SOP.
+    out.pop("fast_track_tx", None)
+    out.pop("statement_months", None)
     return out
 
 
@@ -157,15 +157,15 @@ def effective() -> dict:
 def public() -> dict:
     """For the browser (any logged-in user): the numbers the UI itself needs."""
     v = values()
-    return {k: v[k] for k in ("mrp_factor", "min_month_tx", "fast_track_tx", "money_tolerance", "exclude_last_days", "statement_months")}
+    return {k: v[k] for k in ("mrp_factor", "min_month_tx", "money_tolerance", "exclude_last_days", "high_mrp_statement_months")} | {"statement_months": 1}
 
 
 def template_context() -> dict:
-    """Placeholders templates may use, so a message follows the policy: {c_age_min} {c_age_max} {g_age_min} {g_age_max} {min_tx} {fast_tx} {high_mrp}."""
+    """Placeholders follow editable policy values: ages, min_tx, money_tolerance, high_mrp and dp_pct."""
     v = values()
     return {"c_age_min": v["customer_age_min"], "c_age_max": v["customer_age_max"], "g_age_min": v["guarantor_age_min"],
-            "g_age_max": v["guarantor_age_max"], "min_tx": f"{v['min_month_tx']:,}", "fast_tx": f"{v['fast_track_tx']:,}",
-            "high_mrp": f"{v['high_mrp']:,}", "dp_pct": v["dp_exempt_pct"], "months": v["statement_months"]}
+            "g_age_max": v["guarantor_age_max"], "min_tx": f"{v['min_month_tx']:,}",
+            "money_tolerance": f"{v['money_tolerance']:,}", "high_mrp": f"{v['high_mrp']:,}", "dp_pct": v["dp_exempt_pct"], "months": 1}
 
 
 def info(admin: bool) -> dict:

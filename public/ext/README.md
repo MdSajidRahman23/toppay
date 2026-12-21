@@ -1,30 +1,30 @@
-# TopPay Smart Decision Assistant — Chrome extension v3.17.0
+# TopPay Smart Decision Assistant — Chrome Extension v3.19.21
 
-## কী করে
-- Audit detail page (`web.toppaybd.com/useraudit/detail/…`) খুলে ⚡ TP চাপুন (বা নিজে থেকে scan হয়)।
-- ৪টা tab নিজে ঘুরে তথ্য পড়ে, ৫টা ফোন নম্বর (duplicate / খালি), NID-র দুই পাশ, NID ছবি থেকে **নম্বর + জন্মতারিখ** (OCR, আপনার কম্পিউটারেই) যাচাই করে।
-- SOP rule ও BP message আসে **TopPay Smart Decision server** থেকে — তাই web app-এর Admin → "নীতি / Rules"-এ যা বদলাবেন (বয়স, ন্যূনতম লেনদেন, MRP সীমা…) extension-এও সেটাই চলবে।
-- 📋 BP Msg = numbered BP-মেসেজ copy; ✍️ Fill = Audit Opinion box-এ বসানো। Internal note কখনো BP মেসেজে যায় না।
-- 🌐 "পুরো Checker-এ খুলুন" = web app-এ সংখ্যাগুলো পাঠিয়ে বাকি যাচাই (statement, red flag) সেখানে করা।
+## v3.19.21 changes
+- Removed transaction-based Fast-Track and the BDT 6,000 fast-track threshold. Ordinary guarantor verification remains.
+- Standard statement rule: one completed calendar month, or current month-to-date from day 1 through application date when combined Debit + Credit meets BDT 2,000 (configured BDT 60 tolerance; BDT 1,940 therefore qualifies).
+- Insufficient standard-case activity asks for a three-month statement. High-MRP (MRP >= BDT 50,000) retains its separate three-month coverage, BDT 15,000/30,000 thresholds and existing down-payment/profession exemptions.
+- Statement account matching supports Customer number for the customer's own statement; first-blood/spouse statement can match Customer OR Guarantor application number. bKash PDF password must still match its printed account number.
+- Father statement-holder age above 65 requires father's NID in On-site Photos and an eligible alternate first-blood guarantor.
+- bKash forensic indicators and manually recorded transaction-name selection results create ACTION REQUIRED / reviewer confirmation, never an automatic reject by themselves. A password-to-printed-account mismatch remains a hard rejection rule.
+- Pending Check / Pending Review cards older than 8 minutes (using a readable portal timestamp) trigger a distinct repeating alarm until manually stopped. If a portal timestamp cannot be read, no age is inferred.
+- Web-published extension files are synchronized with this standalone extension; `public/ext/ext-manifest.json` provides SHA-256 upgrade metadata.
+
+## Install / update
+1. Extract the ZIP to a stable folder, e.g. `D:\toppay-ext`.
+2. Open `chrome://extensions`, enable Developer mode.
+3. For an existing unpacked installation, open its Details and check the loaded folder path. Replace the files in that same folder, then press **Reload**. If the folder path changes, remove the old unpacked entry and use **Load unpacked** on the new folder.
+4. Open the TopPay portal and confirm the extension version is 3.19.21.
+5. Turn Audit Alert ON from the extension popup if you use pending alerts.
 
 ## Privacy
-Server-এ শুধু সংখ্যা/flag/template-id যায় (বয়স, MRP, পেশা, সম্পর্ক ইত্যাদি)। নাম, ফোন, NID নম্বর, ঠিকানা, ছবি **কখনো যায় না**। (node test `PRIVACY` এটা যাচাই করে।)
+Statement PDFs are parsed locally in the browser. Application phone numbers and account numbers are used locally for password/account matching and are not included in the `/api/check` payload. The server receives derived amounts, flags, policy fields and template IDs only.
 
-## Install
-1. পুরোনো TopPay extension গুলো `chrome://extensions` থেকে **Remove** করুন (v1.x / v2.x)।
-2. Zip extract করুন → `toppay-ext` folder।
-3. `chrome://extensions` → Developer mode ON → **Load unpacked** → ওই folder।
-4. Portal page-এ ⚡ TP → Shared ID/Password দিয়ে Login (admin যে ID/Password বানিয়েছেন)।
-5. Server address default: `https://toppay-zeta.vercel.app` (⚙ থেকে বদলানো যায়)।
+## Manual bKash name check
+Open the original PDF in a PDF viewer. Try to drag-select/copy the name or counterparty part of 4–5 individual transaction rows. Record whether four or more rows are selectable. PDF.js text extraction is not the same as mouse selection. A failed selection test or a forensic warning alone must not automatically reject the case; combined indicators require reviewer confirmation.
 
-## জানা সীমাবদ্ধতা
-- Portal-এর HTML আমি সরাসরি দেখতে পারিনি (login লাগে)। তাই scraping ঠিক সেই selector গুলো ব্যবহার করে যা আপনার কাজ করা v1.9/v2.2 ব্যবহার করত; test হয়েছে আমার বানানো mock page-এ। আসল page-এ কোনো ঘর না পড়লে "Case Data" tab-এ দেখুন কী পড়া গেছে।
-- OCR ঝাপসা/তেরছা ছবিতে ভুল পড়তে পারে — তখন "unreadable" দেখায়, mismatch ধরা হয় না; হাতে বয়স লেখার ঘর আছে।
-- Statement-এর টাকা এই extension-এ নেই — "আরো তথ্য দরকার"-এ হাতে লিখুন বা web app-এর Statement Checker ব্যবহার করুন।
-- Web app-এ আপনার PC-তে করা template edit (local) extension-এ আসে না; Admin-এর global edit আসে।
+## 8-minute alert limitation
+The stale alert depends on the portal card exposing a readable creation/submission timestamp (attribute or supported date-time text). Date-only or unrecognized values are ignored. The actual authenticated portal DOM must be verified after installation. The alert is intentionally silent for cards whose timestamp cannot be read.
 
-## 🔔 Audit Alert (v3.16 থেকে এই extension-এই আছে)
-- আলাদা "TopPay Audit Alert" extension আর লাগবে না — Remove করে দিন।
-- Toolbar-এ extension icon চাপুন → **Alert ON** → beep সময় + Auto refresh (Search বাটন নিজে চাপে) ঠিক করুন।
-- List পেজে Pending Check / Pending Review সংখ্যা বাড়লে beep + লাল banner। Banner-এ চাপলে বন্ধ।
-- Case detail পেজে alert/auto-refresh কিছুই চলে না, তাই Smart Decision scan-এর সাথে ঝামেলা হয় না।
+## AI Training Center
+The AI customer-calling simulator is not included in v3.19.21; it is reserved for Phase 2.

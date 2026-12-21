@@ -34,6 +34,7 @@ def test_min_month_return_uses_combined_wording():
     nfd = lambda s: unicodedata.normalize("NFD", s)
     assert TID["tx_month"] == "stm.04"
     assert nfd("মিলিয়ে") in nfd(BUILTIN["stm.04"]["text"])
+    assert "{min_tx}" in BUILTIN["stm.04"]["text"] and "{money_tolerance}" in BUILTIN["stm.04"]["text"]
     assert nfd("আলাদাভাবে") not in nfd(BUILTIN["stm.04"]["text"])
 
 

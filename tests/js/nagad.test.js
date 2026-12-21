@@ -26,7 +26,7 @@ const SPEC = [
   ["02-Oct-2026", "10:10:30 PM", "P2P", "01744444444", "CREDIT", 2500],
   ["03-Oct-2026", "02:34:17 PM", "CASH OUT", "01755555555", "DEBIT", 1500, 5.0],
   ["04-Oct-2026", "04:12:27 PM", "REWARD DISBURSEMENT (ST-CU)", "SYSTEM", "CREDIT", 5],
-  ["12-Nov-2026", "11:00:00 AM", "CASH IN", "01766666666", "CREDIT", 9000],   // inside the last 7 days -> excluded
+  ["12-Nov-2026", "11:00:00 AM", "CASH IN", "01766666666", "CREDIT", 9000],   // current-month activity qualifies under the new SOP
 ];
 
 test("nagad: provider detected, phone numbers are NEVER read as money", () => {
@@ -40,7 +40,7 @@ test("nagad: provider detected, phone numbers are NEVER read as money", () => {
   assert.equal(octOut, 1500);
 });
 
-test("nagad: month total = Debit + Credit (no fee rows); days before the application are counted", () => {
+test("nagad: combined Debit + Credit and current-month-to-date amount are counted", () => {
   const lines = build(SPEC);
   const r = T.parseRows(lines, [], T.detectProvider(lines));
   const s = T.sopCheck(r.rows, "2026-11-16", {}, lines);
@@ -48,9 +48,10 @@ test("nagad: month total = Debit + Credit (no fee rows); days before the applica
   assert.deepEqual([m["2026-08"].in, m["2026-08"].out], [305, 300]);
   assert.deepEqual([m["2026-09"].in, m["2026-09"].out], [0, 20]);
   assert.deepEqual([m["2026-10"].in, m["2026-10"].out], [2505, 1500]);
-  assert.equal(s.best, 4005);
+  assert.equal(s.best, 9000); // current month qualifies when its combined amount reaches threshold
+  assert.ok(s.usedCurrentForBest);
   assert.equal(s.total3Prev, 605 + 20 + 4005);
-  assert.equal(s.total3, s.total3Prev + (s.usedCurrentForTotal3 ? s.current.in + s.current.out : 0));   // current month only when the 3 months are short
+  assert.equal(s.total3, s.total3Prev + (s.usedCurrentForTotal3 ? s.current.in + s.current.out : 0));
 });
 
 test("nagad: genuine statement -> no tamper flag; balance and Sl. checks pass", () => {

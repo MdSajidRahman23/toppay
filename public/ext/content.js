@@ -129,6 +129,9 @@
         has_work_id: null, has_salary_slip: null, has_onsite_photo: null, has_signature: null, face_verify_empty: false,
         pdf_candidates: [], stmt_url: "", stmt_running: false, stmt_pending_recheck: false, stmt_probing: false, stmt_password_failed: false, stmt_error: "", stmt_analysis: null, stmt_unlocked_with: "",
         stmt_best_month: null, stmt_total_3m: null, stmt_months_covered: null,
+        stmt_calendar_months_covered: null, stmt_current_month_partial: false, stmt_current_month_tx: null,
+        stmt_holder_relation: "", stmt_holder_age: null,
+        stmt_manual_name_selection: "not_tested", stmt_forensic_review: false,
         stmt_name_mismatch: false, stmt_customer_match: false, stmt_guarantor_relation: "", stmt_forbidden_hit: false, stmt_forbidden_hits: [], stmt_return_tid: "",
         audit_history: [], phone_findings: [], answers: {}, ignored: new Set(), dismissed: new Set(), result: null, manualAge: null, manualGAge: null, api_extracted: false,
       };
@@ -485,12 +488,11 @@
     const p = ui.policy || {};
     const cfg = {
       minMonth: p.min_month_tx || 2000,
-      fastTrack: p.fast_track_tx || 6000,
       highMrp: p.high_mrp || 50000,
       highMrpTx3: p.high_mrp_tx3 || 15000,
       tx3Exempt: p.tx3_exempt || 30000,
       tolerance: p.money_tolerance || 60,
-      months: p.statement_months || 3,
+      months: 3, // keep a 3-month calculation window for High-MRP rules; standard cases use calendar coverage below
       excludeLastDays: Number.isFinite(Number(p.exclude_last_days)) ? Number(p.exclude_last_days) : 0,   // 0 = nothing excluded (the old "|| 7" turned 0 back into 7)
     };
 
@@ -515,6 +517,7 @@
         guarantorName: st.guarantor_name || "",
         guarantorRelation: rel,
         customerFather: st.cust_father || "",
+      statementHolderAge: st.stmt_holder_age,
         customerMother: st.cust_mother || "",
         customerHusband: st.cust_husband || "",
         guarantorFather: st.guar_father || "",
@@ -544,6 +547,7 @@
           statementNameMismatch: stmtNameMismatch,
           customerName: st.buyer_name || "",
           customerFather: st.cust_father || "",
+      statementHolderAge: st.stmt_holder_age,
           customerMother: st.cust_mother || "",
           customerHusband: st.cust_husband || "",
           guarantorName: st.guarantor_name || "",
@@ -561,7 +565,7 @@
       a.provider,
       relationCheck,
       ui.lang,
-      { nagadHeaderSeen: Boolean(a.nagadHeaderSeen) }
+      { nagadHeaderSeen: Boolean(a.nagadHeaderSeen), customerFather: st.cust_father || "", statementHolderAge: st.stmt_holder_age }
     );
     // Nagad: the account number printed on the statement must be the Customer's or the Guarantor's number (compared here, never sent)
     const accountCheck = window.TPStmt.checkAccountNumber(
@@ -587,9 +591,16 @@
     st.stmt_best_month = Math.round(a.sop.best);
     st.stmt_total_3m = Math.round(a.sop.total3);
     st.stmt_months_covered = a.sop.covered;
+    st.stmt_calendar_months_covered = a.sop.calendarMonthsCovered;
+    st.stmt_current_month_partial = a.sop.currentMonthPartial;
+    st.stmt_current_month_tx = Math.round(a.sop.currentMonthTx || 0);
+    st.stmt_holder_relation = a.statementHolderRelation || "";
     st.stmt_forbidden_hits = Array.isArray(a.forbiddenHits) ? a.forbiddenHits : [];
     st.stmt_forbidden_hit = st.stmt_forbidden_hits.length > 0;
-    st.stmt_tamper = Array.isArray(a.signals) && a.signals.some((s) => s && s.tamper === true);
+    st.stmt_tamper = a.provider && a.provider.id === "bkash"
+      ? Boolean(a.passwordCheck && a.passwordCheck.tamper)
+      : Array.isArray(a.signals) && a.signals.some((s) => s && s.tamper === true);
+    st.stmt_forensic_review = Array.isArray(a.signals) && a.signals.some((s) => s && s.reviewRequired === true);
     refreshStatementRelation(st);
     if (st.answers && Object.prototype.hasOwnProperty.call(st.answers, "name_mismatch")) {
       delete st.answers.name_mismatch;
@@ -1250,8 +1261,20 @@
     }
     const fmt = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 0 });
     // one compact line; details only when something is wrong
-    kids.push(h("div", { class: "tp-muted" }, `${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " 🔓" : ""} · ${a.sop.covered}/3 ${tr("মাস", "mos")} · ${tr("সেরা মাস", "Best month")} ৳${fmt(a.sop.best)}${a.sop.usedCurrentForBest ? tr(" (চলতি মাস)", " (current month)") : ""} · ${tr("৩ মাস", "3-mo")} ৳${fmt(a.sop.total3)}`));
+    kids.push(h("div", { class: "tp-muted" }, `${a.provider.id.toUpperCase()}${st.stmt_unlocked_with ? " 🔓" : ""} · ${tr("সম্পূর্ণ Calendar Month", "Complete calendar months")} ${a.sop.calendarMonthsCovered || 0} · ${tr("সেরা মাস", "Best month")} ৳${fmt(a.sop.best)}${a.sop.usedCurrentForBest ? tr(" (চলতি মাস)", " (current month)") : ""} · ${tr("৩ মাসের মোট", "3-month total")} ৳${fmt(a.sop.total3)}`));
     kids.push(h("div", { class: a.holderCheck.returnTid ? "tp-err" : "tp-muted" }, a.holderCheck.text));
+    if (a.holderCheck.status === "needs_holder_age") {
+      const ageBox = h("input", { class: "tp-in", type: "number", min: "0", max: "120", placeholder: tr("বাবার বয়স (NID অনুযায়ী)", "Father's age (from NID)"), value: st.stmt_holder_age == null ? "" : String(st.stmt_holder_age) });
+      ageBox.addEventListener("change", () => {
+        const n = Number(ageBox.value);
+        st.stmt_holder_age = Number.isFinite(n) && n > 0 ? n : null;
+        refreshStatementRelation(st);
+        decide();
+      });
+      kids.push(ageBox);
+    }
+    if (a.sop.currentMonthPartial) kids.push(h("div", { class: "tp-muted" }, tr(`চলতি মাসের আংশিক স্টেটমেন্ট: combined transaction ৳${fmt(a.sop.currentMonthTx)}।`, `Current month-to-date: combined transaction ৳${fmt(a.sop.currentMonthTx)}.`)));
+    else if (a.sop.calendarMonthsCovered > 0) kids.push(h("div", { class: "tp-muted" }, tr(`সম্পূর্ণ Calendar Month পাওয়া গেছে: ${a.sop.calendarMonthsCovered}টি।`, `Complete calendar months found: ${a.sop.calendarMonthsCovered}.`)));
     if (a.accountCheck && a.accountCheck.text && a.accountCheck.ok !== null) kids.push(h("div", { class: a.accountCheck.ok === false ? "tp-err" : "tp-muted" }, a.accountCheck.text));
     if (a.forbiddenHits && a.forbiddenHits.length) {
       kids.push(h("div", { class: "tp-warn", style: "color:#fbbf24;font-size:11px;margin-top:3px" },
@@ -1259,6 +1282,24 @@
            `⚠️ Loan App Transactions Found (ACTION REQUIRED — request app screenshots): ${a.forbiddenHits.map((x) => x.label).join(", ")}`)));
     }
     const warns = (a.signals || []).filter((s) => s.level === "warn");
+    if (st.stmt_forensic_review) kids.push(h("div", { class: "tp-warn", style: "color:#fbbf24;font-weight:700;font-size:12px" },
+      tr("🔎 bKash forensic review প্রয়োজন — একাধিক signal পাওয়া গেছে; reviewer যাচাই ছাড়া Reject নয়।",
+         "🔎 bKash forensic review required — multiple signals found; do not reject without reviewer confirmation.")));
+    if (a.provider && a.provider.id === "bkash") {
+      kids.push(h("div", { class: "tp-warn", style: "font-size:11px" },
+        tr("🖱️ Manual Name Check: PDF viewer-এ ৪–৫টি transaction-এর নাম/প্রাপক অংশ mouse দিয়ে drag করে select ও copy করুন। PDF.js text extraction এই mouse test নয়; শুধু select না হওয়া automatic Reject নয়।",
+           "🖱️ Manual Name Check: In a PDF viewer, try to drag-select/copy the name/counterparty portion of 4–5 transactions. PDF.js text extraction is not this mouse test; failure to select alone is not an automatic Reject.")));
+      const nameCheck = h("select", { class: "tp-in" },
+        h("option", { value: "not_tested" }, tr("এখনো পরীক্ষা হয়নি", "Not tested")),
+        h("option", { value: "four_or_more" }, tr("৪–৫টি name portion select হয়েছে", "4–5 name portions selected")),
+        h("option", { value: "fewer_than_four" }, tr("৪টির কম select হয়েছে — সন্দেহজনক", "Fewer than 4 selected — suspicious")));
+      nameCheck.value = st.stmt_manual_name_selection || "not_tested";
+      nameCheck.addEventListener("change", () => { st.stmt_manual_name_selection = nameCheck.value; decide(); });
+      kids.push(nameCheck);
+    }
+    if (a.provider && a.provider.id === "bkash") kids.push(h("div", { class: "tp-warn", style: "font-size:11px" },
+      tr("🖱️ Manual Name Check: PDF viewer-এ ৪–৫টি আলাদা transaction-এর নাম/প্রাপক অংশে mouse দিয়ে drag করে select ও copy করার চেষ্টা করুন। প্রতিটি row-এর ফল reviewer নিজে নোট করবেন। শুধু select না হওয়া automatic Reject নয়; PDF.js text extraction এই mouse test নয়।",
+         "🖱️ Manual Name Check: In a PDF viewer, try to drag-select and copy the name/counterparty portion of 4–5 individual transaction rows. Record each result manually. Failure to select is not an automatic Reject; PDF.js text extraction is not this mouse test.")));
     warns.forEach((w) => kids.push(h("div", { class: "tp-err" }, "⚠️ " + w.text)));
     if (warns.length) kids.push(pdfPickerButton(st));
     return h("div", { class: "tp-card" }, kids);
@@ -1726,7 +1767,7 @@
       h("span", null, "IMEI: ", h("b", { style: "color:#e2e8f0" }, st.imei || "—")));
     const banner = h("div", { class: "tp-status", style: `background:${bg};color:${col};border-color:${col}33` },
       h("div", null, h("div", { style: "font-weight:800;font-size:14px" }, res ? res.status : (ui.cfg.loggedIn ? (ui.scanning ? "SCANNING…" : "READY") : "LOGIN NEEDED")),
-        res && res.fast_track ? h("div", { style: "font-size:11px;color:#fde68a" }, tr("⚡ Fast-Track (Guarantor-কে শুধু ২টি প্রশ্ন)", "⚡ Fast-Track (2-question guarantor check)")) : null),
+        null),
       h("div", { style: "display:flex;gap:5px" },
         h("button", { class: "tp-hbtn", onclick: (e) => { navigator.clipboard.writeText(bpMessage(st) || "Approved"); e.target.textContent = "✅ Copied"; setTimeout(() => (e.target.textContent = "📋 BP Msg"), 1400); } }, "📋 BP Msg"),
         h("button", { class: "tp-hbtn", style: "background:#2563eb", onclick: (e) => { e.target.textContent = fillOpinion(bpMessage(st) || "Approved").slice(0, 14) + "…"; setTimeout(() => (e.target.textContent = "✍️ Fill"), 1800); } }, "✍️ Fill")));

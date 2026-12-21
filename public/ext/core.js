@@ -576,6 +576,13 @@
     if (st.stmt_best_month != null) data.tx_1_month = st.stmt_best_month;
     if (st.stmt_total_3m != null) data.tx_3_month = st.stmt_total_3m;
     if (st.stmt_months_covered != null) data.stmt_months_covered = st.stmt_months_covered;
+    if (st.stmt_calendar_months_covered != null) data.stmt_calendar_months_covered = st.stmt_calendar_months_covered;
+    if (st.stmt_current_month_partial != null) data.stmt_current_month_partial = st.stmt_current_month_partial;
+    if (st.stmt_current_month_tx != null) data.stmt_current_month_tx = st.stmt_current_month_tx;
+    if (st.stmt_holder_relation) data.stmt_holder_relation = st.stmt_holder_relation;
+    if (st.stmt_holder_age != null) data.stmt_holder_age = st.stmt_holder_age;
+    if (st.stmt_manual_name_selection) data.stmt_manual_name_selection = st.stmt_manual_name_selection;
+    if (st.stmt_forensic_review === true) data.stmt_forensic_review = true;
     if (st.stmt_name_mismatch === true) data.name_mismatch = true;
     else if (st.stmt_customer_match === true) data.name_mismatch = false;   // customer's own statement
     if (st.stmt_guarantor_relation && !data.guarantor_relation) data.guarantor_relation = st.stmt_guarantor_relation;

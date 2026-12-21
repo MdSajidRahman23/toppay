@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TopPay Smart Decision Assistant",
-  "version": "3.19.19",
-  "description": "Auto-scans full audit details on open, auto-captures & reads Salary Slip / bKash Statement PDFs, scans NID front/back + MRZ + PDF417 with Adaptive OCR & Multi-Layer Tamper/Fake Detection, checks dual IMEI & phones, and applies SOP rules. Also beeps when new Pending Check/Review cases arrive.",
+  "version": "3.19.21",
+  "description": "TopPay Smart Decision Assistant v3.19.21: audit review, local NID/PDF checks, bKash account/password verification, calendar-month statement SOP, manual forensic review, and persistent 8-minute stale Pending alerts. (timezone-safe portal timestamp parsing)",
   "host_permissions": [
     "https://web.toppaybd.com/*",
     "https://toppay-zeta.vercel.app/*",
@@ -11,7 +11,10 @@
   "permissions": [
     "storage",
     "alarms",
-    "offscreen", "notifications", "scripting"],
+    "offscreen",
+    "notifications",
+    "scripting"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -38,6 +41,7 @@
         "engine-local.js",
         "core.js",
         "content.js",
+        "lib/alert-time.js",
         "alert.js"
       ],
       "run_at": "document_idle"

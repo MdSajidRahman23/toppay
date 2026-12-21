@@ -1,17 +1,17 @@
 {
  "name": "TopPay Smart Decision Assistant",
- "version": "3.19.19",
- "generated": "2026-12-17T04:35:47",
+ "version": "3.19.21",
+ "generated": "2026-12-21T09:27:47",
  "files": [
   {
    "path": "README.md",
-   "size": 3946,
-   "sha256": "2ca4eb4166c486700980e0e3fcb71730c7891bc813314ea1f79b8d7fd0942c38"
+   "size": 3327,
+   "sha256": "185b111499b59baa68d6afacf8e3254caed3282f0768c0b948f0b74c48141095"
   },
   {
    "path": "alert-bg.js",
-   "size": 9134,
-   "sha256": "6376f47a3f378ff604991f2928d5659195680a5f5d0c4551a19f790314821151"
+   "size": 12130,
+   "sha256": "dff2e2cdf81435792ec92f4337ed007e3d32fb0445a494a4de083ca68f065d48"
   },
   {
    "path": "alert-offscreen.html",
@@ -20,8 +20,8 @@
   },
   {
    "path": "alert-offscreen.js",
-   "size": 1701,
-   "sha256": "7998cd58b8cf46ea82177e0e511a188b53fd0e11aa662f7c68e4d4bb657df1e3"
+   "size": 1958,
+   "sha256": "c25081374b73d9375dbc87436e365fdfe132b2826ca323e2fed0d0e22a46751a"
   },
   {
    "path": "alert-popup.html",
@@ -35,8 +35,8 @@
   },
   {
    "path": "alert.js",
-   "size": 13624,
-   "sha256": "96ea5f21e9cc16319754c291e89f531e26e233c256a6c9414d24867ce11236f0"
+   "size": 15358,
+   "sha256": "fd59f32734cd9617e1d398339cf8d2bbaff22ca9027ed951584caaaf81c535c0"
   },
   {
    "path": "background.js",
@@ -45,18 +45,18 @@
   },
   {
    "path": "content.js",
-   "size": 113983,
-   "sha256": "3798bb5e21d8f776323e7fdd3a08204129351e9a159be9151a2b3aa12a9e40eb"
+   "size": 118592,
+   "sha256": "e73491e0ad8aa42f7c4c04307dd83932c323c9987ce078bd3e0d6e1a58949e45"
   },
   {
    "path": "core.js",
-   "size": 29177,
-   "sha256": "a5ea55e872f6663c69f269d88e937a86cdbc93b338a9eb25ca29792f5b3e1475"
+   "size": 29849,
+   "sha256": "dfeab3e8702005d953629474a718699716bca1d277ce765febd368d156f801eb"
   },
   {
    "path": "engine-local.js",
-   "size": 82691,
-   "sha256": "15b64fce4ce0c2ba1e3e699d71cd6be27a1ce735c68178caf1d7679a978b3dc8"
+   "size": 84617,
+   "sha256": "5c594b144c8efe7a4e68533ce6761acd4c6a6ee18d50f0495c21324621a1c27e"
   },
   {
    "path": "injected.js",
@@ -65,8 +65,8 @@
   },
   {
    "path": "manifest.json",
-   "size": 1821,
-   "sha256": "b255ebdb5d16a5968f31b8b46a2a5fb521b003e5ceaeedf2157ce0355b756eeb"
+   "size": 1824,
+   "sha256": "8e2ed8cc798caf4e8f7138e209d6c196b246ea06b955c2c4c3fb81ebb2621f25"
   },
   {
    "path": "ocr.html",
@@ -114,19 +114,69 @@
    "sha256": "8b279db5c52057e399f9c7a2c6b5adbbaf87be1309532e7ed1d9c35ad72d5cff"
   },
   {
+   "path": "lib/alert-time.js",
+   "size": 7128,
+   "sha256": "b59fdb401853e92d6b98dd8a984f12c19c187b9607735981dd841211fd65d643"
+  },
+  {
    "path": "lib/barcode-detector.js",
    "size": 44635,
    "sha256": "0df035ef68b362e79ff2dba2f70834df075eb91e38b0f4f5c962df7a57aeaa6c"
   },
   {
+   "path": "lib/eng.traineddata",
+   "size": 4113088,
+   "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+  },
+  {
+   "path": "lib/pdf.min.js",
+   "size": 320004,
+   "sha256": "5b5799e6f8c680663207ac5b42ee14eed2a406fa7af48f50c154f0c0b1566946"
+  },
+  {
+   "path": "lib/pdf.worker.min.js",
+   "size": 1087212,
+   "sha256": "feabdf309770ed24bba31a5467836cdc8cf639c705af27d52b585b041bb8527b"
+  },
+  {
    "path": "lib/statement-core.js",
-   "size": 85624,
-   "sha256": "0b89cc1b31cafffc40b599b398299e08570842c41ba03d8ca61571836ae1b910"
+   "size": 96279,
+   "sha256": "be1f5fe24e92bb1b1fc2aa74a15502ef8d7619fa1d49109adbf7401f1f28e364"
   },
   {
    "path": "lib/statement-pdf.js",
-   "size": 6743,
-   "sha256": "b39a31ae2b952249cefb4af5d1330ae1550214521372944eb13d5865bd7e0e26"
+   "size": 7069,
+   "sha256": "e7466b1fa58fd708a3e9780f5638893b181c638da59d0ee19acf4b8397945165"
+  },
+  {
+   "path": "lib/tesseract-core-lstm.wasm.js",
+   "size": 3938277,
+   "sha256": "8f04aa0cc81e7bde33f80e92fa01a7a665f0b4884d098acf5de9c7104a11dfaa"
+  },
+  {
+   "path": "lib/tesseract-core-simd-lstm.wasm.js",
+   "size": 3938657,
+   "sha256": "ce20eda9533cbed1e6c2b4276fbae1e0adc61b6754b5513084be601787b457cf"
+  },
+  {
+   "path": "lib/tesseract-core-simd.wasm.js",
+   "size": 4735153,
+   "sha256": "63f232c4f7a97b04e52eb940202700b2c6239783a75d0ff0553274fac530cd5c"
+  },
+  {
+   "path": "lib/tesseract-core.wasm.js",
+   "size": 4734777,
+   "sha256": "2b8c8c92b8788807061fb4bb16c5acdf000c149e100255f879f78d2c58ca9969"
+  },
+  {
+   "path": "lib/tesseract.min.js",
+   "size": 66695,
+   "sha256": "a8e29918d098b2b06e1012bdaeffb4aec0445c5d5654709023e0bd1f442a80e8"
+  },
+  {
+   "path": "lib/worker.min.js",
+   "size": 123724,
+   "sha256": "aca1229639fc9907d86f96e825955a2b7c5716d17f3bc3acd71f9c7ab66181fc"
   },
   {
    "path": "lib/zxing_reader.wasm",

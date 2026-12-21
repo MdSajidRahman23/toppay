@@ -20,6 +20,9 @@
   let chip = null, countsLoaded = false, lastScan = 0;
   const timers = [];
   let observer = null;
+  let lastStaleSignature = "";
+  const STALE_AFTER_MS = 8 * 60 * 1000;
+  const alertTime = window.TPAlertTime || null;
 
   // After an extension reload/update the old copy of this script is orphaned: stop it quietly.
   const alive = () => { try { return Boolean(chrome.runtime && chrome.runtime.id); } catch (e) { return false; } };
@@ -99,12 +102,13 @@
   }
   function showBanner(kinds, cnt, seconds) {
     hideBanner();
-    const hasNew = kinds.includes("new"), hasRet = kinds.includes("return");
+    const hasNew = kinds.includes("new"), hasRet = kinds.includes("return"), hasStale = kinds.includes("stale");
     const parts = [];
+    if (hasStale) parts.push("⏰ Stale Pending data — ৮ মিনিটের বেশি পুরোনো (" + Number(cnt.stale || 0) + ")");
     if (hasNew) parts.push("🆕 New data · Pending Check" + (cnt && cnt.check != null ? " (" + cnt.check + ")" : ""));
     if (hasRet) parts.push("↩ Return data · Pending Review" + (cnt && cnt.review != null ? " (" + cnt.review + ")" : ""));
     if (!parts.length) parts.push("🔔 Alert test");
-    const bg = hasNew && hasRet ? "#dc2626" : hasRet ? "#ea580c" : hasNew ? "#2563eb" : "#475569";
+    const bg = hasStale ? "#7c2d12" : hasNew && hasRet ? "#dc2626" : hasRet ? "#ea580c" : hasNew ? "#2563eb" : "#475569";
 
     banner = document.createElement("div");
     banner.style.cssText =
@@ -128,7 +132,8 @@
     banner.appendChild(mkBtn("✖ Stop", stopAlarm));
     document.body.appendChild(banner);
     if (!TITLE_RE.test(document.title)) document.title = TITLE_PREFIX + document.title;
-    bannerTimer = setTimeout(hideBanner, (seconds || settings.duration || 30) * 1000);
+    // A stale alert is persistent until the reviewer explicitly presses Stop.
+    if (!hasStale) bannerTimer = setTimeout(hideBanner, (seconds || settings.duration || 30) * 1000);
   }
   function stopAlarm() { hideBanner(); send({ type: "tp-alert-stop" }); }
 
@@ -166,6 +171,28 @@
       if (id || ph) keys.add((id ? id[1] : "") + "|" + (ph ? ph[0] : ""));
     });
     return keys;
+  }
+
+  function readStaleCaseKeys() {
+    const stale = new Set();
+    // Only pending queues qualify. Do not age cards from Approved/All/other tabs.
+    const tab = activeTab();
+    if (tab !== "check" && tab !== "review") return stale;
+    if (!alertTime || typeof alertTime.cardTimestamp !== "function") return stale;
+    const now = Date.now();
+    document.querySelectorAll(".audit-card").forEach((card) => {
+      const txt = card.textContent || "";
+      const id = txt.match(/ID:\s*(\d+)/);
+      const ph = txt.match(/\d{3}\*{4}\d{4}|\b\d{11}\b/);
+      if (!id && !ph) return;
+      const ts = alertTime.cardTimestamp(card);
+      // Never substitute first-seen time: an unreadable portal timestamp is not evidence of age.
+      if (ts == null || typeof alertTime.isStaleTimestamp !== "function") return;
+      if (alertTime.isStaleTimestamp(ts, now, STALE_AFTER_MS, 90 * 24 * 3600 * 1000)) {
+        stale.add((id ? id[1] : "") + "|" + (ph ? ph[0] : ""));
+      }
+    });
+    return stale;
   }
 
   // Seen cases are remembered (12h) so a page reload does not re-beep for the same cases.
@@ -234,6 +261,14 @@
     const c = readCounts();
     const tab = activeTab();
     const kinds = new Set();
+    if (tab === "check" || tab === "review") {
+      const stale = [...readStaleCaseKeys()].sort();
+      const sig = stale.join(";");
+      if (sig !== lastStaleSignature) {
+        lastStaleSignature = sig;
+        send({ type: "tp-alert-stale-state", staleKeys: stale, count: stale.length });
+      }
+    }
 
     // 1) A card we have not seen before, only while a Pending tab is showing (never on Approved/All...)
     if (tab === "check" || tab === "review" || (tab === null && !c.found)) {

@@ -7,7 +7,8 @@ let ctx = null, beepTimer = null, stopTimer = null;
 const PATTERNS = {
   new:    { gap: 900,  type: "square",   notes: [[880, 0], [880, 0.25]] },
   return: { gap: 1300, type: "triangle", notes: [[523, 0], [659, 0.22], [784, 0.44]] },
-  both:   { gap: 1700, type: "square",   notes: [[880, 0], [880, 0.25], [523, 0.7], [659, 0.92], [784, 1.14]] }
+  both:   { gap: 1700, type: "square",   notes: [[880, 0], [880, 0.25], [523, 0.7], [659, 0.92], [784, 1.14]] },
+  stale:  { gap: 2200, type: "sawtooth", notes: [[660, 0], [440, 0.32], [660, 0.64]] }
 };
 
 function beepOnce(kind) {
@@ -42,7 +43,9 @@ chrome.runtime.onMessage.addListener(msg => {
     const kind = PATTERNS[msg.kind] ? msg.kind : "new";
     beepOnce(kind);
     beepTimer = setInterval(() => beepOnce(kind), PATTERNS[kind].gap);
-    stopTimer = setTimeout(stop, msg.seconds * 1000);
+    const seconds = Number(msg.seconds);
+    // seconds <= 0 means persistent alarm; it stops only on an explicit stop message.
+    if (Number.isFinite(seconds) && seconds > 0) stopTimer = setTimeout(stop, seconds * 1000);
   } else if (msg.type === "stop") {
     stop();
   }
