@@ -598,7 +598,8 @@
     st.stmt_forbidden_hits = Array.isArray(a.forbiddenHits) ? a.forbiddenHits : [];
     st.stmt_forbidden_hit = st.stmt_forbidden_hits.length > 0;
     st.stmt_tamper = a.provider && a.provider.id === "bkash"
-      ? Boolean(a.passwordCheck && a.passwordCheck.tamper)
+      ? Boolean((a.passwordCheck && a.passwordCheck.tamper)
+        || (Array.isArray(a.signals) && a.signals.some((s) => s && s.code === "bkash_font_mismatch" && s.tamper === true)))
       : Array.isArray(a.signals) && a.signals.some((s) => s && s.tamper === true);
     st.stmt_forensic_review = Array.isArray(a.signals) && a.signals.some((s) => s && s.reviewRequired === true);
     refreshStatementRelation(st);

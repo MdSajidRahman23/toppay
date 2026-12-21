@@ -7,10 +7,3 @@ __pycache__/
 tools/out/
 node_modules/
 test-results/
-
-# Python generated files
-__pycache__/
-*.py[cod]
-
-# Test cache
-.pytest_cache/

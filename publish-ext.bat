@@ -24,7 +24,7 @@ pause
 exit /b 1
 :PUSH
 git add .
-git commit -m "v3.19.21: extension update"
+git commit -m "v3.19.22: strict bKash font verification"
 git push
 echo.
 echo SHESH. Ekhon browser e ext-manifest.json e version dekho.

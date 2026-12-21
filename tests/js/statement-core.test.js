@@ -248,3 +248,116 @@ test("standard threshold uses transaction total only from fully covered calendar
   assert.equal(a.best, 2000);
   assert.equal(a.passMin, true);
 });
+
+/* bKash strict font allowlist: only prefixed Roboto Regular/Bold and bare Helvetica. */
+test("bKash font subset prefix is allowed only on Roboto-Regular and Roboto-Bold", () => {
+  const accepted = ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Roboto-Regular", "Roboto-Bold", "Helvetica"];
+  for (const name of accepted) assert.equal(T.parseBkashFontName(name).allowed, true, name);
+
+  const rejected = [
+    "AAAAAK+Helvetica",
+    "AAAAAK+HelveticaNeue",
+    "AAAAAK+HelveticaNeue-Bold",
+    "AAAAAK+Bahnschrift",
+    "AAAAAK+font0000000030c80f7d",
+    "ABCDE+Roboto-Regular",       // prefix must be exactly six uppercase letters
+    "abcdef+Roboto-Regular",      // prefix must be uppercase
+    "Roboto-Medium",
+  ];
+  for (const name of rejected) assert.equal(T.parseBkashFontName(name).allowed, false, name);
+});
+
+test("bKash approved font set passes and any unknown font is a direct tamper result", () => {
+  const good = T.checkBkashFonts({ fontNames: ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Helvetica"] }, true);
+  assert.equal(good.checked, true);
+  assert.equal(good.ok, true);
+  assert.equal(good.tamper, false);
+
+  const bad = T.checkBkashFonts({ fontNames: ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Helvetica", "AAAAAK+Bahnschrift"] }, true);
+  assert.equal(bad.checked, true);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.tamper, true);
+  assert.deepEqual(bad.invalidFonts, ["AAAAAK+Bahnschrift"]);
+});
+
+test("bKash Helvetica must be unprefixed and required Roboto families must exist", () => {
+  const prefixedHelvetica = T.checkBkashFonts({ fontNames: ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "ABCDEF+Helvetica"] }, true);
+  assert.equal(prefixedHelvetica.ok, false);
+  assert.equal(prefixedHelvetica.tamper, true);
+  assert.deepEqual(prefixedHelvetica.invalidFonts, ["ABCDEF+Helvetica"]);
+
+  const missingBold = T.checkBkashFonts({ fontNames: ["UYYMAM+Roboto-Regular", "Helvetica"] }, true);
+  assert.equal(missingBold.ok, false);
+  assert.equal(missingBold.tamper, true);
+  assert.deepEqual(missingBold.missingFonts, ["Roboto-Bold"]);
+});
+
+test("bKash font direct-reject signal includes page and text placement for unknown fonts", () => {
+  const bk = { id: "bkash", verified: true, fullCheck: true };
+  const out = T.signals({
+    producer: "OpenPDF", creator: "bKash Limited",
+    fontNames: ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Helvetica", "AAAAAK+HelveticaNeue"],
+    fontUsageByPage: [{ page: 2, fonts: [{ fontName: "AAAAAK+HelveticaNeue", textItems: 12,
+      samples: [{ text: "Send Money", x: 93.2, y: 701.2, size: 7 }] }] }],
+  }, [], null, bk, { isBkashLayout: true }, "en", null);
+  const fontSignal = out.find((x) => x.code === "bkash_font_mismatch");
+  assert.ok(fontSignal);
+  assert.equal(fontSignal.tamper, true);
+  assert.equal(fontSignal.directReject, true);
+  assert.match(fontSignal.text, /Page 2/);
+  assert.match(fontSignal.text, /Send Money/);
+  assert.match(fontSignal.text, /93\.2, 701\.2/);
+});
+
+test("bKash approved font report shows page-wise text use and coordinates", () => {
+  const bk = { id: "bkash", verified: true, fullCheck: true };
+  const out = T.signals({
+    producer: "OpenPDF", creator: "bKash Limited",
+    fontNames: ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Helvetica"],
+    fontUsageByPage: [{ page: 1, fonts: [
+      { fontName: "VHGVDA+Roboto-Bold", textItems: 16, samples: [{ text: "bKash Statement", x: 243.46, y: 738.21, size: 14 }] },
+      { fontName: "UYYMAM+Roboto-Regular", textItems: 149, samples: [{ text: "01967080738", x: 30, y: 693.92, size: 9 }] },
+      { fontName: "Helvetica", textItems: 2, samples: [{ text: "www.bkash.com", x: 506.77, y: 792.27, size: 8 }] },
+    ] }],
+  }, [], null, bk, { isBkashLayout: true }, "en", null);
+  const verified = out.find((x) => x.code === "bkash_fonts_ok");
+  assert.ok(verified);
+  assert.match(verified.text, /Roboto-Bold \[P1:16\]/);
+  assert.match(verified.text, /bKash Statement/);
+  assert.match(verified.text, /Roboto-Regular \[P1:149\]/);
+  assert.match(verified.text, /Helvetica \[P1:2\]/);
+});
+
+test("three password-verified REAL bKash reference font profiles pass the strict allowlist", () => {
+  const profiles = [
+    ["UYYMAM+Roboto-Regular", "VHGVDA+Roboto-Bold", "Helvetica"],
+    ["XOKGQG+Roboto-Regular", "YMQMHR+Roboto-Bold", "Helvetica"],
+    ["RTLDSY+Roboto-Regular", "QOMCLZ+Roboto-Bold", "Helvetica"],
+  ];
+  for (const fontNames of profiles) {
+    const result = T.checkBkashFonts({ fontNames }, true);
+    assert.equal(result.ok, true, fontNames.join(", "));
+  }
+});
+
+test("known fake reference font deviations trigger direct reject; allowed-font fake samples remain inconclusive", () => {
+  const fakeWithSubsetHelvetica = T.checkBkashFonts({ fontNames: [
+    "AAAAAK+Roboto-Regular", "AAAAAB+Roboto-Bold", "AAAAAE+Helvetica", "AAAAAL+HelveticaNeue",
+  ] }, true);
+  assert.equal(fakeWithSubsetHelvetica.tamper, true);
+  assert.ok(fakeWithSubsetHelvetica.invalidFonts.includes("AAAAAE+Helvetica"));
+
+  const fakeWithBahnschrift = T.checkBkashFonts({ fontNames: [
+    "YLHRJA+Roboto-Regular", "LUMFNS+Roboto-Bold", "Helvetica", "Bahnschrift",
+  ] }, true);
+  assert.equal(fakeWithBahnschrift.tamper, true);
+  assert.deepEqual(fakeWithBahnschrift.invalidFonts, ["Bahnschrift"]);
+
+  // Two labelled-FAKE references contain only allowed font families. Font-only verification
+  // must not claim to detect those files; other forensic checks are still required.
+  const fakeWithAllowedNames = T.checkBkashFonts({ fontNames: [
+    "AAAAFQ+Roboto-Bold", "AAAHBE+Roboto-Regular", "Helvetica",
+  ] }, true);
+  assert.equal(fakeWithAllowedNames.ok, true);
+  assert.equal(fakeWithAllowedNames.tamper, false);
+});

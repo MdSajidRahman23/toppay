@@ -119,7 +119,8 @@
       if (a.forbiddenHits && a.forbiddenHits.length > 0) {
         a.forbiddenHits.forEach((hit) => app.addManual(hit.tid || "adr.11", "action"));
       }
-      if (a.passwordCheck && a.passwordCheck.tamper) app.addManual("rej.25", "reject");
+      const bkashFontReject = (a.signals || []).some((x) => x && x.code === "bkash_font_mismatch" && x.tamper === true);
+      if ((a.passwordCheck && a.passwordCheck.tamper) || bkashFontReject) app.addManual("rej.25", "reject");
       if (a.accountCheck && a.accountCheck.returnTid) app.addManual(a.accountCheck.returnTid, "return");
       if (a.holderCheck.returnTid) {
         app.addManual(a.holderCheck.returnTid, "return");

@@ -1052,26 +1052,95 @@
     return { checked: true, ok: true, warn: null };
   }
 
+  function parseBkashFontName(value) {
+    const raw = String(value || "").replace(/^\/+/, "").trim();
+    if (!raw || /^g_d\d+_f\d+$/i.test(raw)) return { raw, ignored: true, allowed: true, family: "" };
+
+    // bKash REAL reference PDFs: a six-uppercase-letter subset prefix is
+    // permitted ONLY for Roboto-Regular and Roboto-Bold. Helvetica must be bare.
+    const match = /^([A-Z]{6}\+)?(Roboto-Regular|Roboto-Bold|Helvetica)$/.exec(raw);
+    if (!match) return { raw, ignored: false, allowed: false, family: raw, prefix: "" };
+    const prefix = match[1] || "";
+    const family = match[2];
+    if (family === "Helvetica" && prefix) {
+      return { raw, ignored: false, allowed: false, family, prefix, reason: "Helvetica must not have a subset prefix" };
+    }
+    return { raw, ignored: false, allowed: true, family, prefix };
+  }
+
+  function bkashFontUseLocations(meta, rawName) {
+    const pages = Array.isArray(meta && meta.fontUsageByPage) ? meta.fontUsageByPage : [];
+    const target = String(rawName || "").replace(/^\/+/, "");
+    const out = [];
+    for (const page of pages) {
+      for (const font of (page && Array.isArray(page.fonts) ? page.fonts : [])) {
+        const usedName = String(font.fontName || "").replace(/^\/+/, "");
+        if (usedName !== target) continue;
+        const samples = (Array.isArray(font.samples) ? font.samples : []).slice(0, 2).map((sample) => {
+          const text = String(sample.text || "").replace(/\s+/g, " ").slice(0, 54);
+          const xy = sample.x === null || sample.y === null ? "" : ` @ (${sample.x}, ${sample.y})`;
+          const size = sample.size === null || sample.size === undefined ? "" : ` ${sample.size}pt`;
+          return `“${text}”${xy}${size}`;
+        });
+        out.push(`Page ${page.page}: ${font.textItems || 0} text item(s)${samples.length ? `; ${samples.join("; ")}` : ""}`);
+      }
+    }
+    return out;
+  }
+
+  function bkashFontUsageSummary(meta) {
+    const pages = Array.isArray(meta && meta.fontUsageByPage) ? meta.fontUsageByPage : [];
+    const grouped = new Map();
+    for (const page of pages) {
+      for (const font of (page && Array.isArray(page.fonts) ? page.fonts : [])) {
+        const parsed = parseBkashFontName(font.fontName);
+        if (parsed.ignored || !parsed.allowed || !parsed.family) continue;
+        let entry = grouped.get(parsed.family);
+        if (!entry) { entry = { pages: [], samples: [] }; grouped.set(parsed.family, entry); }
+        entry.pages.push(`P${page.page}:${font.textItems || 0}`);
+        for (const sample of (Array.isArray(font.samples) ? font.samples : [])) {
+          if (entry.samples.length >= 2) break;
+          const text = String(sample.text || "").replace(/\s+/g, " ").slice(0, 42);
+          if (!text) continue;
+          const xy = sample.x === null || sample.y === null ? "" : ` @ (${sample.x}, ${sample.y})`;
+          const size = sample.size === null || sample.size === undefined ? "" : ` ${sample.size}pt`;
+          entry.samples.push(`“${text}”${xy}${size}`);
+        }
+      }
+    }
+    return [...grouped.entries()].map(([family, entry]) =>
+      `${family} [${entry.pages.join(", ")}]${entry.samples.length ? `; e.g. ${entry.samples.join("; ")}` : ""}`
+    );
+  }
+
   function checkBkashFonts(meta, en) {
     const names = Array.isArray(meta && meta.fontNames) ? meta.fontNames : [];
-    if (!names.length) return { checked: false, ok: true, warn: null };
-    const clean = names
-      .map((n) => String(n).replace(/^\//, "").trim())
-      .filter((n) => n && !/^g_d\d+_f\d+$/i.test(n));
-    if (!clean.length) return { checked: false, ok: true, warn: null };
-    const hasRobotoReg = clean.some((n) => /^([A-Z]{6}\+)?Roboto-Regular$/i.test(n));
-    const hasRobotoBold = clean.some((n) => /^([A-Z]{6}\+)?Roboto-Bold$/i.test(n));
-    const foreign = clean.filter((n) => !/^(([A-Z]{6}\+)?Roboto-(Regular|Bold)|Helvetica)$/i.test(n));
-    if (foreign.length > 0 || !hasRobotoReg || !hasRobotoBold) {
+    const parsed = [...new Map(names.map(parseBkashFontName).filter((x) => !x.ignored).map((x) => [x.raw, x])).values()];
+    if (!parsed.length) return { checked: false, ok: true, tamper: false, warn: null, invalidFonts: [], missingFonts: [] };
+
+    const presentFamilies = new Set(parsed.filter((x) => x.allowed).map((x) => x.family));
+    const missingFonts = ["Roboto-Regular", "Roboto-Bold"].filter((font) => !presentFamilies.has(font));
+    const invalidFonts = parsed.filter((x) => !x.allowed);
+    const ok = invalidFonts.length === 0 && missingFonts.length === 0;
+    if (!ok) {
+      const details = invalidFonts.map((font) => {
+        const uses = bkashFontUseLocations(meta, font.raw);
+        return `${font.raw}${font.reason ? ` (${font.reason})` : ""}${uses.length ? ` — ${uses.join("; ")}` : " — PDF font resource detected; text-use position could not be mapped"}`;
+      });
+      if (missingFonts.length) details.push(`missing required font family: ${missingFonts.join(", ")}`);
+      const detailText = details.join(" | ");
       return {
         checked: true,
         ok: false,
+        tamper: true,
+        invalidFonts: invalidFonts.map((x) => x.raw),
+        missingFonts,
         warn: en
-          ? `⚠️ bKash Font Mismatch (Suspected Edited/Fake): Found [${clean.join(", ")}] — genuine bKash PDFs only use Roboto-Regular (e.g. XYZQWE+Roboto-Regular), Roboto-Bold, and Helvetica.`
-          : `⚠️ bKash ফন্ট অমিল (Edited/Fake সন্দেহ): পাওয়া গেছে [${clean.join(", ")}] — আসল bKash PDF-এ শুধুমাত্র Roboto-Regular (যেমন XYZQWE+Roboto-Regular), Roboto-Bold ও Helvetica থাকে।`,
+          ? `🚫 bKash FONT DIRECT REJECT: font rule failed. Allowed names are Roboto-Regular, Roboto-Bold (optional exact prefix: six uppercase letters +), and unprefixed Helvetica only. ${detailText}`
+          : `🚫 bKash ফন্ট নিয়ম ভঙ্গ — সরাসরি REJECT: শুধু Roboto-Regular, Roboto-Bold (প্রয়োজনে ঠিক ৬টি বড় হাতের অক্ষর + prefix) এবং prefix-বিহীন Helvetica গ্রহণযোগ্য। ${detailText}`,
       };
     }
-    return { checked: true, ok: true, warn: null };
+    return { checked: true, ok: true, tamper: false, invalidFonts: [], missingFonts: [], warn: null };
   }
 
   function signals(meta, rows, bal, provider, parsedInfo, lang, integrity, textLayerProbe) {
@@ -1233,13 +1302,20 @@
     if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
       const fc = checkBkashFonts(m, en);
       if (fc.checked) {
-        if (!fc.ok) out.push({ level: "warn", text: fc.warn + " Single font mismatch is advisory; combined forensic signals are evaluated separately." });
-        else out.push({
-          level: "ok",
-          text: en
-            ? "Genuine bKash fonts verified (Roboto-Regular, Roboto-Bold, Helvetica)."
-            : "bKash অরিজিনাল ফন্ট যাচাইকৃত (Roboto-Regular, Roboto-Bold, Helvetica)।",
-        });
+        if (!fc.ok) out.push({ level: "warn", code: "bkash_font_mismatch", tamper: true, directReject: true, invalidFonts: fc.invalidFonts, missingFonts: fc.missingFonts, text: fc.warn });
+        else {
+          const usage = bkashFontUsageSummary(m);
+          out.push({
+            level: "ok",
+            code: "bkash_fonts_ok",
+            fontUsageByPage: usage,
+            text: en
+              ? `Genuine bKash font names verified: Roboto-Regular, Roboto-Bold (six-uppercase-letter subset prefix allowed only on these two), and unprefixed Helvetica.${usage.length ? ` Font use by page: ${usage.join(" | ")}` : " Page-level text use details are unavailable."}`
+              : `bKash ফন্টের নাম যাচাই হয়েছে: Roboto-Regular, Roboto-Bold (শুধু এই দুইটির আগে ৬টি বড় হাতের অক্ষরের subset prefix চলবে) এবং prefix-বিহীন Helvetica।${usage.length ? ` কোন পৃষ্ঠায় কোথায় ব্যবহার: ${usage.join(" | ")}` : " Page-level text use details পাওয়া যায়নি।"}`,
+          });
+        }
+      } else {
+        out.push({ level: "warn", code: "bkash_font_unavailable", reviewRequired: true, text: en ? "bKash font names could not be extracted; font verification is unavailable. Do not treat this as a font pass." : "bKash PDF থেকে font name পড়া যায়নি; font verification সম্ভব হয়নি। এটিকে font pass হিসেবে ধরা যাবে না।" });
       }
       if (parsedInfo.overviewIn !== null && rows && rows.length) {
         const sumIn = rows.reduce((s, r) => s + r.in, 0);
@@ -1388,9 +1464,7 @@
     }
     if (isBkash && parsedInfo && parsedInfo.isBkashLayout) {
       const fontNames = Array.isArray(m.fontNames) ? m.fontNames : [];
-      const normFont = (n) => String(n || "").replace(/^\/[A-Z]{6}\+/, "").replace(/^\//, "");
-      const known = /^(Roboto-(Regular|Bold)|Helvetica)$/i;
-      const foreignFonts = [...new Set(fontNames.map(normFont).filter((n) => n && !/^g_d\d+_f\d+$/i.test(n) && !known.test(n)))];
+      const foreignFonts = [...new Set(fontNames.map(parseBkashFontName).filter((font) => !font.ignored && !font.allowed).map((font) => font.raw))];
       const producerOk = /OpenPDF/i.test(m.producer || "") && /bKash/i.test(m.creator || "");
       const created = pdfDate(m.creationDate), modified = pdfDate(m.modDate);
       const metadataChanged = Boolean(created && modified && Math.abs(modified.getTime() - created.getTime()) > 120000);
@@ -1762,6 +1836,8 @@
     balanceCheck,
     validateTransactionIntegrity,
     probeBkashTextLayerRows,
+    parseBkashFontName,
+    checkBkashFonts,
     parseNagadRows,
     signals,
     findHolderName,

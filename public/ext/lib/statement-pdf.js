@@ -113,6 +113,7 @@
     const textOps = []; // per page operator diagnostics
     const textItemsByPage = [];
     const fontNamesByPage = [];
+    const fontUsageByPage = [];
 
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
@@ -132,17 +133,43 @@
 
       textItemsByPage.push(tc.items.filter((it) => it.str && it.str.trim()).length);
       const pageFonts = new Set();
+      const pageUsage = new Map();
       tc.items.forEach((it) => {
-        chars += (it.str || "").length;
+        const text = String(it.str || "").trim();
+        chars += text.length;
         if (it.fontName) {
           fontIds.add(it.fontName);
           const resolved = resolveFontObjectName(page, it.fontName);
-          if (resolved) { realFonts.add(resolved); pageFonts.add(resolved); }
-          else pageFonts.add(String(it.fontName));
+          const fontName = resolved || String(it.fontName);
+          if (resolved) realFonts.add(resolved);
+          pageFonts.add(fontName);
+
+          // Keep a compact local-only map of where each font actually renders text.
+          // This is diagnostic evidence; it is never sent to the server.
+          if (text && !/^g_d\d+_f\d+$/i.test(fontName)) {
+            let entry = pageUsage.get(fontName);
+            if (!entry) {
+              entry = { fontName, textItems: 0, samples: [] };
+              pageUsage.set(fontName, entry);
+            }
+            entry.textItems += 1;
+            if (entry.samples.length < 3) {
+              const tr = Array.isArray(it.transform) ? it.transform : [];
+              const num = (v) => Number.isFinite(Number(v)) ? Number(v) : null;
+              const round = (v) => v === null ? null : Math.round(v * 100) / 100;
+              entry.samples.push({
+                text: text.slice(0, 90),
+                x: round(num(tr[4])),
+                y: round(num(tr[5])),
+                size: round(num(it.height)),
+              });
+            }
+          }
         }
       });
 
       fontNamesByPage.push([...pageFonts]);
+      fontUsageByPage.push({ page: p, fonts: [...pageUsage.values()] });
       const pageRows = itemsToRows(tc.items, 2.8);
       pageRows.forEach((r) => {
         structuredRows.push({
@@ -172,6 +199,7 @@
       textOps,
       textItemsByPage,
       fontNamesByPage,
+      fontUsageByPage,
       textChars: chars,
       unlockedWith: used || "",
       isEncrypted: Boolean(used),

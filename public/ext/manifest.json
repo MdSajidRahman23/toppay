@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TopPay Smart Decision Assistant",
-  "version": "3.19.21",
-  "description": "TopPay Smart Decision Assistant v3.19.21: audit review, local NID/PDF checks, bKash account/password verification, calendar-month statement SOP, manual forensic review, and persistent 8-minute stale Pending alerts. (timezone-safe portal timestamp parsing)",
+  "version": "3.19.22",
+  "description": "TopPay Smart Decision Assistant v3.19.22: audit review, local NID/PDF checks, bKash account/password verification, calendar-month statement SOP, strict bKash font allowlist with direct rejection for unknown fonts, and persistent 8-minute stale Pending alerts.",
   "host_permissions": [
     "https://web.toppaybd.com/*",
     "https://toppay-zeta.vercel.app/*",
